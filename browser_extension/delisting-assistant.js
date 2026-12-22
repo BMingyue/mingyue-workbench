@@ -746,13 +746,7 @@
       }
       if (!dialog) {
         if (wrongDialog) {
-          const close = queryDeep('button,[role="button"],[aria-label],[title],[class*="close" i],[data-testid*="close" i]', wrongDialog).find(el =>
-            usable(el) && (/^(?:[×✕✖]|关闭|close)$/i.test(briefText(el) || el.getAttribute('aria-label') || el.title) ||
-              (!briefText(el) && /close/i.test(`${el.className || ''} ${el.getAttribute('data-testid') || ''}`) &&
-                el.getBoundingClientRect().width <= 48 && el.getBoundingClientRect().height <= 48)));
-          if (close) safeClick(close);
-          else (document.activeElement || wrongDialog).dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
-          await waitFor(() => !findSitePublishSearch(), 2000, '无法关闭“商品发布到站点”搜索框，请手动关闭');
+          await closeSitePublishSearch(wrongDialog);
         }
         const freshEntry = await ensureChatReady({forceRefresh: true});
         beginPlatformAction('点击新“发商品”后');
@@ -960,22 +954,74 @@
   }
 
   function findSitePublishSearch() {
-    const input = queryDeep('input').find(el => isVisible(el) &&
-      /请输入完整\s*SKC\s*ID/i.test(el.placeholder || el.getAttribute('aria-label') || ''));
-    if (!input) return null;
-    const dialog = input.closest(DIALOG_SELECTOR);
-    if (dialog && findByText('查询', {within: dialog})) return dialog;
-    let fallback = null;
-    for (let node = input.parentElement, depth = 0; node && depth < 6; node = node.parentElement, depth += 1) {
-      if (findByText('查询', {within: node})) {
-        if (queryDeep('button,[role="button"],[aria-label],[title],[class*="close" i],[data-testid*="close" i]', node).some(el =>
-          usable(el) && (/^(?:[×✕✖]|关闭|close)$/i.test(briefText(el) || el.getAttribute('aria-label') || el.title) ||
-            (!briefText(el) && /close/i.test(`${el.className || ''} ${el.getAttribute('data-testid') || ''}`) &&
-              el.getBoundingClientRect().width <= 48 && el.getBoundingClientRect().height <= 48)))) return node;
-        if (!fallback && node.getBoundingClientRect().width <= 1200) fallback = node;
-      }
+    const chat = isVisible(chatScope) ? chatScope : findChatEditor();
+    if (!chat) return null;
+    const dialogs = queryDeep(`${DIALOG_SELECTOR},dialog,[aria-modal="true"]`).filter(dialog => {
+      if (!isVisible(dialog) || excluded(dialog) || insideScope(dialog, chat) || insideScope(chat, dialog) ||
+          dialog.closest(CHAT_SELECTOR) || briefText(dialog).includes('发送下架商品信息')) return false;
+      const inputs = queryDeep('input,textarea', dialog).filter(isVisible);
+      if (inputs.length >= 3) return false;
+      return inputs.some(input => usable(input) && !input.readOnly && input.matches('input') &&
+        !input.closest('[role="search"],[class*="filter" i],[id*="filter" i],[data-testid*="filter" i]') &&
+        /请输入完整\s*SKC\s*ID/i.test(input.placeholder || input.getAttribute('aria-label') || '')) &&
+        findByText(['查询', '搜索'], {within: dialog});
+    });
+    return dialogs.find(dialog => dialog.matches('[role="dialog"],[aria-modal="true"],dialog')) ||
+      dialogs.find(dialog => popupCloseControls(dialog).length) ||
+      dialogs.find(dialog => dialog.matches('[class*="MDL_" i],.ant-modal,.el-dialog')) || null;
+  }
+
+  function popupCloseControls(dialog) {
+    const bounds = dialog.getBoundingClientRect();
+    const targets = new Map();
+    const selector = 'button,[role="button"],[title],[aria-label],[class*="close" i],[data-testid*="close" i],span';
+    for (const icon of queryDeep(selector, dialog)) {
+      if (!usable(icon) || icon.closest('[class*="clear" i],[class*="IPT_" i],[data-testid*="clear" i]')) continue;
+      const button = icon.closest('button,[role="button"]');
+      const target = button && insideScope(button, dialog) ? button : icon;
+      if (!usable(target) || target.querySelector('input,textarea,[class*="clear" i],[class*="IPT_" i]')) continue;
+      const testId = icon.getAttribute('data-testid');
+      const modalClose = testId === 'beast-core-modal-icon-close';
+      const beast = modalClose || testId === 'beast-core-icon-close';
+      const labels = [briefText(icon), icon.title, icon.getAttribute('aria-label')];
+      const labelled = labels.some(label => /^(?:[×✕✖]|关闭|close)$/i.test(normalizeText(label)));
+      const rect = icon.getBoundingClientRect();
+      const smallIcon = !briefText(icon) && rect.width <= 48 && rect.height <= 48 &&
+        icon.matches('[class*="close" i],[data-testid*="close" i]');
+      if (!beast && !labelled && !smallIcon) continue;
+      const topRight = Math.abs(rect.top - bounds.top) <= 96 && Math.abs(bounds.right - rect.right) <= 96;
+      // Generic Beast close icons also serve as input suffixes.
+      const namedClose = labels.some(label => /^(关闭|close)$/i.test(normalizeText(label)));
+      if (!modalClose && !namedClose && target.previousElementSibling?.matches('input,textarea')) continue;
+      if (!beast && !namedClose && !topRight && target.nextElementSibling?.matches('input,textarea')) continue;
+      const score = (modalClose ? 8 : beast ? 4 : 0) + (topRight ? 2 : 0) + (labelled ? 1 : 0);
+      targets.set(target, Math.max(score, targets.get(target) || 0));
     }
-    return fallback;
+    return [...targets.keys()].sort((a, b) => targets.get(b) - targets.get(a));
+  }
+
+  function clickPopupClose(target) {
+    if (typeof target.click === 'function') safeClick(target);
+    else target.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, composed: true, view: window}));
+  }
+
+  async function closeSitePublishSearch(dialog) {
+    const attempted = new Set();
+    let nextAttempt = 0;
+    await waitFor(() => {
+      if (!isVisible(dialog)) return !findSitePublishSearch();
+      if (Date.now() < nextAttempt || findSitePublishSearch() !== dialog) return false;
+      const close = popupCloseControls(dialog).find(target => !attempted.has(target));
+      if (close) {
+        attempted.add(close);
+        clickPopupClose(close);
+        nextAttempt = Date.now() + 350;
+      } else {
+        dialog.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        nextAttempt = Infinity;
+      }
+      return !isVisible(dialog) && !findSitePublishSearch();
+    }, 2000, '无法关闭“商品发布到站点”搜索框，请手动关闭');
   }
 
   function findIdInput(dialog) {

@@ -243,11 +243,12 @@ async function wbRunDailyAudit(tab,command,context,onProgress,run){
   await wbEnqueue({method:'POST',path:'/api/client/flow-overviews',body:{...source,items:flow.items}});
   run.checkCancelled?.();
   await wbEnqueue({method:'POST',path:'/api/client/daily-audits',body:{...source,rows:[audit]}});
-  const sync=await wbFlush();
-  if(sync.pending)throw Error('每日巡检已暂存，待补传 '+sync.pending+' 批');
+  const sync=await wbFlush({focusPath:['/api/client/flow-overviews','/api/client/daily-audits'],focusMall:mall});
+  const waiting=sync.focusPending??sync.pending;
+  if(waiting)throw Error('每日巡检已暂存，待补传 '+waiting+' 批');
   const finishedAt=new Date().toISOString(),message=warnings.length?'每日巡检已完成，部分页面需要人工复核':'每日必做巡检已全部完成';
   await chrome.storage.local.set({[WB_DAILY_AUDIT_STATE]:{status:audit.status,phase:'done',message,startedAt,finishedAt,mall_id:mall,store_name:context.store_name,warnings}});
-  if(!onProgress)await wbControlPost({...context,message,task_state:{status:'finished',taskMode:'daily_audit',phase:'done',message,progress:{current:5,total:5},startedAt,endedAt:finishedAt,stats:{warnings:warnings.length,pending:Number(sync.pending||0)}}}).catch(()=>{});
+  if(!onProgress)await wbControlPost({...context,message,task_state:{status:'finished',taskMode:'daily_audit',phase:'done',message,progress:{current:5,total:5},startedAt,endedAt:finishedAt,stats:{warnings:warnings.length,pending:Number(waiting||0)}}}).catch(()=>{});
   return {error:'',message,finishedAt,audit};
  }catch(error){
   const message=String(error?.message||error),endedAt=new Date().toISOString();

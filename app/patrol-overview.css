@@ -1,0 +1,227 @@
+/* One continuous ledger. The figures and their secondary notes align across columns. */
+.patrol-scroll .patrol-overview {
+  margin: 0 0 16px;
+  padding-top: 0;
+}
+.patrol-scroll .patrol-overview > .sectionhead { padding: 0; }
+.patrol-scroll .patrol-overview .patrol-pulse-deck {
+  max-width: none;
+  border-block: 1px solid var(--moon-hairline);
+}
+.patrol-scroll .patrol-pulse-card {
+  padding: 16px clamp(12px, 1.7vw, 32px);
+  text-align: start;
+  align-content: start;
+  justify-items: start;
+  gap: 6px;
+  cursor: pointer;
+}
+.patrol-scroll .patrol-pulse-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  order: -1;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  font-size: 14px;
+}
+.patrol-pulse-label::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: var(--pulse-ink);
+  box-shadow: 0 0 0 2px var(--moon-porcelain), 0 0 0 3px color-mix(in srgb, var(--pulse-ink) 35%, transparent);
+  margin-inline: 3px;
+}
+.patrol-scroll .patrol-pulse-number {
+  font: 600 34px/1.15 'Segoe UI', var(--font-sans);
+}
+.patrol-scroll .patrol-pulse-card > small {
+  color: var(--ink-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.patrol-scroll .patrol-pulse-card::after {
+  position: absolute;
+  top: 20px;
+  right: 18px;
+  width: 7px;
+  height: 7px;
+  margin: 0;
+  border: solid var(--ink-muted);
+  border-width: 1.5px 1.5px 0 0;
+  border-radius: 0;
+  background: none;
+  transform: rotate(45deg);
+  transition: translate 160ms ease;
+}
+.patrol-scroll .patrol-pulse-card:is(:hover,:focus-visible) {
+  background-image: linear-gradient(120deg, color-mix(in srgb, var(--pulse-ink) 7%, transparent), transparent);
+  outline-offset: -3px;
+}
+.patrol-scroll .patrol-pulse-card:is(:hover,:focus-visible)::after { width: 7px; translate: 2px 0; }
+.patrol-scroll .patrol-pulse-card + .patrol-pulse-card::before {
+  inset-block: 17px;
+  background: var(--moon-hairline);
+}
+.patrol-shortcuts {
+  display: flex;
+  align-items: center;
+  gap: 4px 16px;
+  font-size: 13px;
+  padding: 6px 15px;
+  color: var(--ink-secondary);
+}
+.patrol-shortcuts {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--moon-hairline);
+}
+.patrol-shortcuts strong { font-family: var(--font-display); font-size: 15px; }
+.patrol-shortcuts button {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 0;
+  border: none;
+  gap: 3px;
+  color: var(--celadon-deep);
+  background: transparent;
+  font-weight: 600;
+}
+.patrol-shortcuts button:hover { text-decoration: underline; }
+.patrol-shortcuts .sold-out-link { color: var(--cinnabar); }
+
+/* A single cinnabar silk band, with the controls pinned outside the moving text. */
+.patrol-inline-notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 8px 16px;
+  margin: 8px 0 14px;
+  background:
+    url('/assets/mingyue/auspicious-clouds.svg') right center / auto 100% repeat-x,
+    linear-gradient(103deg, #82201e, #ac3227 28%, #a52a23 70%, #831d1c);
+  border-block: 1px solid #bb7351;
+  box-shadow: inset 0 3px #81221d, inset 0 -3px #81221d, inset 0 4px #e4ac765c, inset 0 -4px #e4ac765c;
+  color: #fff8e7;
+  font: 550 14px/1.65 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.ticker-label, .ticker-actions, .ticker-actions button {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 8px;
+}
+.ticker-label {
+  color: #ffe3a8;
+  font: 700 17px/1.4 var(--font-display);
+  letter-spacing: .08em;
+}
+.ticker-window {
+  overflow: hidden;
+  display: flex;
+  mask-image: linear-gradient(90deg, transparent, black 14px, black calc(100% - 14px), transparent);
+}
+.ticker-window span {
+  flex: none;
+  white-space: nowrap;
+  padding-inline: 16px;
+  animation: patrol-scroll-text var(--ticker-duration, 24s) linear infinite;
+}
+.ticker-window span::after {
+  content: '◆';
+  color: #ffda91;
+  margin-inline-start: 32px;
+  font-size: .8em;
+}
+@keyframes patrol-scroll-text { to { transform: translateX(-100%); } }
+.ticker-window:hover span { animation-play-state: paused; }
+.ticker-actions button {
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 600 13px/1.6 var(--font-sans);
+}
+.ticker-actions .ticker-pause { min-height: 30px; min-width: 28px; justify-content: center; }
+.ticker-actions button:nth-last-child(2):not(.ticker-pause) {
+  border: 1px solid #ffe4adad;
+  border-radius: 3px;
+  padding: 2px 9px;
+  color: #ffeaba;
+}
+.ticker-actions button:hover { text-decoration: underline; color: white; }
+.shell .ticker-actions button:focus-visible { outline-color: #ffe4ad; }
+.patrol-inline-notice[data-paused=true] .ticker-window { mask: none; }
+.patrol-inline-notice[data-paused=true] .ticker-window span {
+  animation: none;
+  white-space: normal;
+  width: 100%;
+  padding-inline: 0;
+}
+.patrol-inline-notice[data-paused=true] .ticker-window span:not(:first-child) { display: none; }
+.patrol-inline-notice[data-paused=true] .ticker-window span::after { content: none; }
+@media (max-width: 680px) {
+  .patrol-inline-notice { grid-template-columns: 1fr auto; gap: 2px 5px; padding: 8px 12px 10px; }
+  .ticker-label { font-size: 15px; gap: 5px; }
+  .ticker-window { grid-area: 2 / 1 / 3 / -1; font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ticker-window { mask: none; }
+  .ticker-window span { animation: none; white-space: normal; width: 100%; padding-inline: 0; }
+  .ticker-window span::after { content: none; }
+  .ticker-window span:not(:first-child), .ticker-actions .ticker-pause { display: none; }
+}
+.patrol-scroll .panel.order-deadlines {
+  padding: 12px 0 14px !important;
+  border-bottom: 1px solid var(--moon-hairline) !important;
+  margin-bottom: 17px !important;
+}
+.patrol-scroll .deadline-head span { font-size: 12px; }
+.patrol-scroll .deadline-filters {
+  grid-template-columns: repeat(6, minmax(0,1fr));
+}
+.patrol-scroll .deadline-filters button {
+  border-radius: 0;
+  padding: 7px 11px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 13px;
+}
+.patrol-scroll .deadline-filters button:hover { background: var(--moon-sheet-soft); }
+.patrol-scroll .deadline-filters button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px currentColor;
+  border-color: currentColor;
+}
+.patrol-scroll .patrol-list:focus-visible { outline: 2px solid var(--celadon); outline-offset: 4px; }
+.patrol-scroll .shop-alert-cards { gap: 14px; }
+.patrol-scroll .shop-alert-card { padding: 14px 16px; gap: 9px; }
+.patrol-scroll .shop-alert-card h3 { font-family: var(--font-sans); font-size: 14px; font-weight: 600; }
+.patrol-scroll .shop-alert-card .tag { border-radius: 4px; padding: 2px 6px; border: none !important; }
+.patrol-scroll .shop-alert-count { font-size: 21px; color: var(--ink-deep); }
+.patrol-scroll .shop-alert-card input { border-radius: 5px; }
+.patrol-scroll .patrol-alert-item { padding-inline: 10px; }
+
+@media (max-width: 1160px) {
+  .patrol-scroll .deadline-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .patrol-scroll .patrol-pulse-label { font-size: 13px; }
+  .patrol-scroll .patrol-pulse-card::after { right: 12px; }
+}
+@media (max-width: 800px) {
+  .patrol-scroll .patrol-pulse-card { padding: 13px; gap: 4px; }
+  .patrol-scroll .patrol-pulse-number { font-size: 28px; }
+  .patrol-scroll .patrol-pulse-card::after { display: none; }
+  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-inventory']) .patrol-pulse-card:nth-child(3)::before { content: none; }
+  .patrol-scroll .patrol-pulse-card:nth-last-child(4) ~ .patrol-pulse-card:nth-child(n+3) { box-shadow: inset 0 1px var(--moon-hairline); }
+}
+@media (max-width: 560px) {
+  .patrol-scroll .deadline-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .patrol-scroll .deadline-head span { order: 2; }
+  .patrol-scroll .deadline-head { gap: 4px 8px; }
+  .patrol-scroll .patrol-pulse-card { padding: 11px 9px; }
+  .patrol-scroll .patrol-pulse-label { font-size: 12px; gap: 5px; }
+  .patrol-scroll .patrol-pulse-deck:not(:has([aria-controls='patrol-inventory'])) .patrol-pulse-label::before { display: none; }
+  .patrol-shortcuts { gap: 3px 10px; padding: 6px 4px; }
+}

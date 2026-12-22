@@ -89,7 +89,7 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
   const openStudio = async () => {
     await page.getByRole('navigation', { name: '工作板块', exact: true }).getByRole('button', { name: '上新', exact: true }).click();
     const launchTools = await page.getByRole('navigation', { name: '板块工具', exact: true }).getByRole('button').allTextContents();
-    assert.deepEqual(launchTools, ['上新工作台','上新核价分类']);
+    assert.deepEqual(launchTools, ['上新工作台','固定角标打标','上新核价分类']);
     await page.getByRole('tablist', { name: '上新工作台视图', exact: true }).waitFor();
   };
   try {
@@ -97,9 +97,15 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await page.locator('.connection.connected').waitFor();
     await page.locator('.workbench-simple').waitFor();
     assert.equal(await page.locator('header .headtools, header .workbench-mode-switch').count(), 0);
+    if (process.env.WB_VERIFY_DIRECTORY) {
+      await require('./test_workbench_directory.cjs')(page, evidence, result);
+      assert.deepEqual([result.writes, result.errors, result.external], [[], [], []]);
+      result.passed = true;
+      return;
+    }
     await openStudio();
     assert(await page.getByRole('button', { name: '后台静默启动 18030 服务', exact: true }).isVisible());
-    result.checks.push('点击上新直达上新工作台画布，板块提供上新工作台和核价分类入口');
+    result.checks.push('点击上新直达上新工作台画布，板块提供上新工作台、固定角标打标和核价分类入口');
     await page.getByRole('navigation', {name:'板块工具',exact:true}).getByRole('button',{name:'上新核价分类',exact:true}).click();
     await page.getByRole('heading',{name:'上新核价分类',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'展开核价记录',exact:true}).getAttribute('aria-expanded'),'false');
@@ -117,6 +123,7 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await page.getByRole('button',{name:'导出所选 CSV',exact:true}).click();
     const csv = fs.readFileSync(await (await download).path(),'utf8');
     assert(csv.includes(reviewSku.sku_id) && csv.includes('69.33') && csv.includes('69.34'));
+    await page.locator('summary').filter({hasText:'编辑价格预设'}).click();
     await page.getByLabel('活动折扣',{exact:true}).fill('0.7325');
     await page.getByText('¥70.99',{exact:true}).waitFor();
     await page.getByRole('heading',{name:'上新核价分类',exact:true}).evaluate(heading => {
@@ -134,6 +141,7 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await mode(false);
 
     await page.getByRole('navigation', { name: '工作板块', exact: true }).getByRole('button', { name: '维护', exact: true }).click();
+    await page.getByRole('button', {name:'展开进阶筛选'}).click();
     await page.getByLabel('平台类目筛选', { exact: true }).waitFor();
     const storeContext = page.getByLabel('当前店铺与静默采集', { exact: true });
     await storeContext.getByRole('button', { name: /^切换本机店铺/ }).waitFor();
@@ -151,7 +159,8 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     assert.equal(await page.getByLabel('批量归类目标', { exact: true }).isVisible(), false);
     await mode(true);
     assert(await page.getByRole('button', { name: '维护类目与规格', exact: true }).isVisible());
-    assert(await page.getByLabel('批量归类目标', { exact: true }).isVisible());
+    assert.equal(await page.getByLabel('批量归类目标', { exact: true }).isVisible(), false);
+    assert.equal(await page.locator('input.batch-row-check').count(), 0);
     await openCollector();
     await storeContext.getByLabel('静默自动采集控制台', { exact: true }).waitFor();
     await mode(false);
@@ -161,11 +170,13 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await collectorSummary.waitFor();
     assert.deepEqual(await collectorSummary.locator('.stat strong').allTextContents(), ['10', '6', '2']);
     assert(await page.getByText('当前采集记录的任务总数、成功和失败。', { exact: true }).isVisible());
-    assert.equal(await page.getByRole('heading', { name: '连接检查', exact: true }).isVisible(), false);
+    const diagnostics = page.locator('details.task-fold').filter({hasText:'连接检查'});
+    assert.equal(await diagnostics.count(), 0);
     assert.equal(await page.getByText('最近采集任务：成功、失败与执行记录', { exact: true }).isVisible(), false);
     assert(await page.getByText('正在读取商品', { exact: false }).isVisible());
     await mode(true);
-    assert(await page.getByRole('heading', { name: '连接检查', exact: true }).isVisible());
+    await diagnostics.locator('summary').first().click();
+    assert(await diagnostics.getByText('本地数据服务', {exact:true}).isVisible());
     assert.equal(await collectorSummary.locator('.stat').count(), 5);
     result.checks.push('采集中心普通3卡并保留实时进度，连接诊断/历史仅专业');
 

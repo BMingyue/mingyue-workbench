@@ -252,8 +252,9 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       mall_id:context.mall_id,source_mall_id:context.mall_id,store_name:context.store_name,rows:message.rows,
       crawl_result:{source:'visible_flow_page',source_mall_id:context.mall_id,complete:false}
     }});
-    const sync=await wbFlush();
-    if(sync.pending)throw Error('加速器状态已保存在扩展，待补传 '+sync.pending+' 批');
+    const sync=await wbFlush({focusPath:'/api/client/products/accelerators/upload',focusMall:context.mall_id});
+    const waiting=sync.focusPending??sync.pending;
+    if(waiting)throw Error('加速器状态已保存在扩展，待补传 '+waiting+' 批');
     return {success:true};
    })().then(reply).catch(error=>reply({success:false,error:String(error.message||error)}));return true;
   }

@@ -57,6 +57,48 @@ test('UTC+8 page labels fill missing nodes for the exact PO and conflicts requir
   assert.equal(rows[2].shipBy,undefined);
 });
 
+test('native operation times cover all 608 parents, including the second delivery page without DOM rows', async () => {
+  const times = {
+    parentOrderTimeStr: '2026-12-16 14:52:57',
+    parentOrderPendingEndTimeStr: '2026-12-16 16:23:12',
+    expectShipLatestTimeStr: '2026-12-18 16:30:11',
+    parentShippingTimeStr: '--',
+    expectDeliveryTimeStr: '2026-12-23 00:00:00',
+    expectDeliveryEndTimeStr: '2026-12-29 14:59:59',
+    parentReceiptTimeStr: '--',
+  };
+  const pools = {
+    '0:2': Array.from({length:87}, (_, index) => item(index, times)),
+    '0:4': Array.from({length:521}, (_, index) =>
+      item(87 + index, {...times, parentShippingTimeStr:'2026-12-17 11:18:11'}, [4])),
+  };
+  const page = pageBridge(({body}) => {
+    const pool = pools[body.fulfillmentMode + ':' + body.queryType] || [];
+    const offset = (body.pageNumber - 1) * body.pageSize;
+    const pageItems = pool.slice(offset, offset + body.pageSize);
+    return {json:{success:true, result:{pageItems, totalItemNum:pool.length}}};
+  });
+  const {rows} = await page.run('ORDERS', scan);
+  assert.equal(page.requests.length, 5);
+  assert.equal(rows.length, 608);
+  assert.equal(rows.filter(row => row.stage === 'ship' && !row.shippedAt).length, 87);
+  assert.equal(rows.filter(row => row.stage === 'deliver' && row.shippedAt === '2026-12-17T03:18:11.000Z').length, 521);
+  assert.ok(rows.every(row => row.readyAt === '2026-12-16T08:23:12.000Z'));
+  assert.ok(rows.every(row => row.deliverBy === '2026-12-29T06:59:59.000Z'));
+});
+
+test('an absent delivery estimate stays missing and a native receipt closes the order', async () => {
+  const page = mock({'0:4':[
+    item(1, {expectDeliveryEndTimeStr:'--', expectShipLatestTimeStr:'2026-12-18 16:30:11'}, [4]),
+    item(2, {parentReceiptTimeStr:'2026-12-18 09:00:00'}, [4]),
+  ]});
+  const {rows} = await page.run('ORDERS', scan);
+  assert.equal(rows[0].stage, 'deliver');
+  assert.equal(rows[0].deliverBy, undefined);
+  assert.equal(rows[1].stage, 'closed');
+  assert.equal(rows[1].signedAt, '2026-12-18T01:00:00.000Z');
+});
+
 test('no promotion after shop drift or duplicate across pools', async()=>{
   const page = mock({'0:2':[item(1)], '0:4':[item(1)]});
   assert.equal((await page.run('ORDERS',scan)).success,false);

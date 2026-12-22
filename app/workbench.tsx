@@ -1,14 +1,13 @@
 'use client';
 import {batchSearchHint, batchSearchPlaceholder, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery, skuSearchFields} from './batch-search';
-import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import {
-  PackageCheck,
-  Settings2,
+  ArrowLeftRight,
+  CalendarDays,
   Upload,
   ArrowUpRight,
   AlertCircle,
   Layers,
-  ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
@@ -22,6 +21,8 @@ import Patrol, {type PatrolGuideActions, type PatrolGuideEntry, type PatrolSumma
 import ImageStudio from './image-studio';
 import ImageStamp from './image-stamp';
 import FileTools from './file-tools';
+import {countToolUse} from './tool-usage';
+import {Fold, TaskSwitch} from './task-controls';
 import MoreTools from './more-tools';
 import Qualification from './qualification';
 import TrafficDashboard from './traffic-dashboard';
@@ -38,6 +39,7 @@ import MingyueScenery from './mingyue-scenery';
 import {RabbitGuide, RabbitStage, useMingyueDialog} from './mingyue-rabbit';
 import { WorkbenchModeProvider, useWorkbenchMode } from './workbench-mode';
 import {BatchSelectionTools, useBatchSelection} from './batch-selection';
+import {WorkbenchRail} from './workbench-rail';
 import { sections, tools as nav, sectionForTab } from './workbench-navigation';
 import { applyMingyueTheme, loadSavedMingyueTheme, transitionMingyueTheme, type MingyuePresetId } from './mingyue-theme-sync';
 import { MingyueToaster, mingyueToast } from './mingyue-motion';
@@ -62,9 +64,10 @@ type SelectedShop = {kind: 'client'; client_id: string; mall_id: string; store_n
   | {kind: 'all'};
 type ShopContext = Omit<ShopClient, 'client_id'> & {client_id?: string};
 
-function WorkspaceStoreRow({mall, clientId, shopSwitcher, children}: {
+function WorkspaceStoreRow({mall, clientId, localCollection, shopSwitcher, children}: {
   mall: string;
   clientId: string;
+  localCollection: boolean;
   shopSwitcher: ReactNode;
   children: ReactNode;
 }) {
@@ -77,7 +80,7 @@ function WorkspaceStoreRow({mall, clientId, shopSwitcher, children}: {
     <div className="workspace-store-row">
       {children}
       <div className="workspace-store-actions">
-        <FullCollectionButton mall={mall} clientId={clientId}/>
+        {!localCollection && <FullCollectionButton mall={mall} clientId={clientId}/>}
         {task && <Button type="button" variant="outline" size="sm"
           aria-expanded={expanded} aria-controls="workspace-collection-progress"
           onClick={() => setDetailsMall(expanded ? '' : mall)}>
@@ -109,7 +112,6 @@ function currentBrowser() {
   if (/Chrome\//.test(agent)) return 'Chrome';
   return /Safari\//.test(agent) ? 'Safari' : '';
 }
-const sectionIcons = { patrol: ListChecks, maintenance: Settings2, launch: PackageCheck };
 const fields: Record<string, string> = {
   date: '日期',
   product_id: '商品ID',
@@ -144,19 +146,21 @@ async function api(path: string, body?: any): Promise<Row> {
             },
             body: JSON.stringify(body),
           }
-        : { cache: 'no-store', signal: AbortSignal.timeout(10000) },
+        : { cache: 'no-store', signal: AbortSignal.timeout(20_000) },
     );
   let r: Response;
-  try {
-    r = await request();
-    if (!body && (!r.ok || !r.headers.get('content-type')?.includes('application/json'))) {
-      await new Promise((resolve) => setTimeout(resolve, 800));
+  let text: string;
+  for (let attempt = 0; ; attempt++) {
+    const canRetry = !body && attempt === 0;
+    try {
       r = await request();
+      text = await r.text();
+      if (!canRetry || (r.ok && r.headers.get('content-type')?.includes('application/json'))) break;
+    } catch {
+      if (!canRetry) throw Error('本地数据服务暂时没有响应，正在自动重连');
     }
-  } catch {
-    throw Error('本地数据服务暂时没有响应，正在自动重连');
+    await new Promise((resolve) => setTimeout(resolve, 800));
   }
-  const text = await r.text();
   let v: Row = {};
   if (text.trim()) {
     try {
@@ -216,11 +220,9 @@ function WorkbenchContent() {
   const [trackingFocus, setTrackingFocus] = useState<{mall: string; spu: string} | null>(null);
   const consumeTrackingFocus = useCallback(() => setTrackingFocus(null), []);
   const patrolGuide = useRef<PatrolGuideActions>(null);
-  const sectionNavRef = useRef<HTMLElement>(null);
-  const toolNavRef = useRef<HTMLElement>(null);
-  const [sectionPill, setSectionPill] = useState({ top: 0, height: 0 });
-  const [toolPill, setToolPill] = useState({ top: 0, height: 0, visible: false });
+  const [calendarDate, setCalendarDate] = useState('');
   const setTab = useCallback((next: string) => {
+    countToolUse(next);
     updateTab(next);
     setMessage('');
     try { window.scrollTo(0, 0); } catch {}
@@ -249,33 +251,15 @@ function WorkbenchContent() {
       }
     } catch {}
   }, []);
-  useLayoutEffect(() => {
-    const syncSection = () => {
-      const box = sectionNavRef.current;
-      const activeBtn = box?.querySelector<HTMLButtonElement>('button.active');
-      if (activeBtn) {
-        setSectionPill({ top: activeBtn.offsetTop, height: activeBtn.offsetHeight });
-      }
-    };
-    const syncTool = () => {
-      const box = toolNavRef.current;
-      const activeBtn = box?.querySelector<HTMLButtonElement>('button[aria-current="page"]');
-      setToolPill(previous => activeBtn
-        ? { top: activeBtn.offsetTop, height: activeBtn.offsetHeight, visible: true }
-        : previous.visible ? { ...previous, visible: false } : previous);
-    };
-    syncSection();
-    syncTool();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { syncSection(); syncTool(); }) : null;
-    if (ro && sectionNavRef.current) ro.observe(sectionNavRef.current);
-    if (ro && toolNavRef.current) ro.observe(toolNavRef.current);
-    return () => ro?.disconnect();
-  }, [sectionId, tab, patrolSummary?.shopPending]);
   useEffect(() => {
     const updateClock = () => {
       try {
+        const now = new Date();
+        setCalendarDate(now.toLocaleDateString('zh-CN', {
+          timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
+        }));
         setClockText(
-          new Date().toLocaleTimeString('zh-CN', {
+          now.toLocaleTimeString('zh-CN', {
             timeZone: 'Asia/Shanghai',
             hour12: false,
             hour: '2-digit',
@@ -452,6 +436,7 @@ function WorkbenchContent() {
     });
   }
   function openCollectorSettings() {
+    countToolUse('collector-settings');
     setSettingsOpen(true);
   }
   async function restartWorkbench() {
@@ -553,15 +538,24 @@ function WorkbenchContent() {
     setError('');
   }, [filters]);
   useEffect(() => {
-    load().catch((e) => setError('本地数据服务未连接：' + e.message));
-    const tick = () => {
-      if (!document.hidden) {
-        load().catch((e) => setError('本地数据服务未连接：' + e.message));
+    let polling = false;
+    let disposed = false;
+    const tick = async () => {
+      if (document.hidden || polling) return;
+      polling = true;
+      try {
+        await load();
+      } catch (e) {
+        if (!disposed) setError('本地数据服务未连接：' + (e instanceof Error ? e.message : '读取失败'));
+      } finally {
+        polling = false;
       }
     };
+    void tick();
     const timer = setInterval(tick, 15000);
     document.addEventListener('visibilitychange', tick);
     return () => {
+      disposed = true;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', tick);
     };
@@ -584,11 +578,16 @@ function WorkbenchContent() {
     let client = String(fallback?.client_id || '');
     if (fallback) setHomeClient(fallback);
     let pending: AbortController | undefined;
+    let controlEtag = '';
     async function pollControl(signal: AbortSignal) {
-      const response = await fetch('/api/collector/control', {signal, cache: 'no-store'});
-      if (!response.ok) return;
+      const response = await fetch('/api/collector/control', {
+        signal, cache: 'no-store',
+        headers: controlEtag ? {'If-None-Match': controlEtag} : undefined,
+      });
+      if (response.status === 304 || !response.ok) return;
       const control = await response.json() as {clients?: Record<string, ShopClient>};
       if (signal.aborted) return;
+      controlEtag = response.headers.get('ETag') || '';
       const connected = control.clients || {};
       const now = Date.now();
       setClients(connected);
@@ -718,6 +717,17 @@ function WorkbenchContent() {
   }
   const entries = (kind: string) =>
     (state?.entries || []).filter((r: Row) => r.kind === kind);
+  const [reviewQuery, setReviewQuery] = useState('');
+  const [reviewScope, setReviewScope] = useState<'all' | 'due' | 'done'>('all');
+  const timeline = tab === 'reviews' ? entries('review') : [];
+  const due = (entry: Row) => entry.payload.status !== 'done' && entry.payload.followup && entry.payload.followup <= today();
+  const matchingEntries = timeline.filter((entry: Row) => {
+    const item = entry.payload;
+    if (reviewScope === 'due' && !due(entry)) return false;
+    if (reviewScope === 'done' && item.status !== 'done') return false;
+    return [item.title, item.action, item.shop, item.site, item.product_id, item.notes, item.outcome]
+      .some(value => String(value || '').toLowerCase().includes(reviewQuery.trim().toLowerCase()));
+  });
   const products: Row[] = state?.products || [],
     scopes: Row[] = state?.scopes || [];
   const spuTitles = useMemo(() => {
@@ -805,8 +815,6 @@ function WorkbenchContent() {
   const collectorBar = scopeClientId && scopeMall && heartbeat !== 'offline' ? <SilentCollectorBar
     key={scopeKey} mallId={scopeMall} storeName={storeName} clientId={scopeClientId}
   /> : null;
-  const showInlineCollector = professional && !settingsOpen &&
-    !['patrol', 'product-tracking', 'product-status', 'product-sync', 'analysis'].includes(tab);
   return (
     <>
       <div className="mingyue-eyecare-lift" aria-hidden="true" />
@@ -854,54 +862,8 @@ function WorkbenchContent() {
         }
       >
         <aside className="sidebar">
-          <div className="brand">
-            <span className="brandmark cinnabar-seal" aria-hidden="true">月</span>
-            <strong>明月工作台</strong>
-          </div>
-          <div className="navcaption">工作板块</div>
-          <nav className="section-navigation" aria-label="工作板块" ref={sectionNavRef}>
-            <span
-              className="nav-glide-pill"
-              aria-hidden="true"
-              style={{
-                transform: `translateY(${sectionPill.top}px)`,
-                height: sectionPill.height || undefined,
-                opacity: sectionPill.height ? 1 : 0,
-              }}
-            />
-            {sections.map(section => {
-              const Icon = sectionIcons[section.id];
-              return <button key={section.id} aria-label={section.title} aria-current={sectionId === section.id ? 'page' : undefined} className={sectionId === section.id ? 'active' : ''} onClick={() => setTab(section.first)}>
-                <Icon size={20}/>
-                <span style={{flex: 1, minWidth: 0}}><strong>{section.title}</strong><small>{section.detail}</small></span>
-                {section.id === 'patrol' && shopAlertCount > 0 && (
-                  <span className="sidebar-badge-dot" aria-hidden="true">{shopAlertCount}</span>
-                )}
-              </button>;
-            })}
-          </nav>
-          <div className="navcaption tool-caption">{currentSection.title}工具</div>
-          <nav className="tool-navigation" aria-label="板块工具" ref={toolNavRef}>
-            <span
-              className="tool-glide-pill"
-              aria-hidden="true"
-              style={{
-                transform: `translateY(${toolPill.top}px)`,
-                height: toolPill.height || undefined,
-                opacity: toolPill.visible ? 1 : 0,
-              }}
-            />
-            {nav.filter(tool=>tool.section===sectionId && !('extra' in tool)).map(({id, title}) => (
-              <button
-                key={`${sectionId}:${id}`}
-                className={tab === id ? 'active' : ''}
-                aria-current={tab === id ? 'page' : undefined}
-                onClick={() => setTab(id)}
-              >
-                {title}
-              </button>
-            ))}
-          </nav>
+          <WorkbenchRail tab={tab} shopAlerts={shopAlertCount} navigate={setTab}
+            settings={openCollectorSettings} guideOpen={guideOpen} openGuide={() => setGuideOpen(true)} />
           <RabbitStage open={guideOpen} onOpen={() => setGuideOpen(true)} moonlight={moonlight}
             summary={currentPatrol} authPaused={authPaused} />
           <div className="sidebottom">
@@ -927,7 +889,8 @@ function WorkbenchContent() {
           </div>
         </aside>
         <main className={isStudioPage ? 'is-studio-page' : tab === 'patrol' ? 'is-patrol-page' : ''}>
-          <header>
+          <header className="workbench-masthead">
+            <div className="masthead-landscape" aria-hidden="true" />
             <div className="header-left">
               <button
                 type="button"
@@ -939,10 +902,13 @@ function WorkbenchContent() {
                 {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
               </button>
               <div>
-                <span className="eyebrow">
+                <span className={currentTool && 'extra' in currentTool ? 'eyebrow' : 'eyebrow sr-only'}>
                   {currentSection.title} › {currentTool?.title || '辅助与设置'}
                 </span>
                 <h1>{currentTool?.title || '辅助与设置'}</h1>
+                {!isStudioPage && calendarDate && <div className="masthead-date">
+                  <CalendarDays size={14} aria-hidden="true" />{calendarDate}
+                </div>}
               </div>
             </div>
           </header>
@@ -952,7 +918,8 @@ function WorkbenchContent() {
             </div>
           )}
           <section className={'workspace-context-card' + (tab === 'patrol' ? ' is-patrol' : '')} aria-label="当前店铺与静默采集">
-            <WorkspaceStoreRow mall={scopeMall} clientId={scopeClientId} shopSwitcher={
+            <WorkspaceStoreRow mall={scopeMall} clientId={scopeClientId}
+              localCollection={['product-tracking', 'product-sync', 'analysis'].includes(tab)} shopSwitcher={
               <Button
                 ref={shopSwitcherButton}
                 variant="outline"
@@ -961,7 +928,7 @@ function WorkbenchContent() {
                 aria-expanded={shopSwitcherOpen}
                 onClick={openShopSwitcher}
               >
-                切换本机店铺{otherShopCount > 0 && ` (${otherShopCount})`}
+                <ArrowLeftRight size={15} aria-hidden="true" />切换本机店铺{otherShopCount > 0 && ` (${otherShopCount})`}
               </Button>
             }>
               <div className="workspace-store-title">
@@ -983,7 +950,7 @@ function WorkbenchContent() {
                 {selectedShop && <button type="button" className="shop-return" onClick={() => chooseShop(null)}>回本店</button>}
               </div>
             </WorkspaceStoreRow>
-            {showInlineCollector && collectorBar}
+            {tab === 'collector' && !settingsOpen && collectorBar}
           </section>
           <dialog ref={shopSwitcher} className="shop-switcher-dialog" aria-labelledby="shop-switcher-title"
             style={{'--shop-anchor-top': `${shopAnchor.top}px`, '--shop-anchor-right': `${shopAnchor.right}px`} as CSSProperties}
@@ -1070,7 +1037,7 @@ function WorkbenchContent() {
         )}
         {tab === 'features' && <FeatureCenter preferredMall={scopeMall} open={setTab} />}
         {tab === 'delisting' && <Delisting />}
-        {tab === 'more' && <MoreTools open={setTab} />}
+        {tab === 'more' && <MoreTools open={setTab} settings={openCollectorSettings} guide={() => setGuideOpen(true)} />}
         {error && (
           <div role="alert" className="banner danger">
             <AlertCircle size={18} />
@@ -1083,29 +1050,18 @@ function WorkbenchContent() {
           </div>
         )}
         {tab === 'overview' && (
-          <div className="banner">
-            <span>
-              此处仅分析手工导入的
-              CSV。查看插件刚同步的实时与每日曝光，请进入经营数据接入。
-            </span>
-            <Button onClick={() => setTab('collector')}>
-              查看最新后台数据
-            </Button>
-          </div>
-        )}
-        {tab === 'overview' && !!state?.catalog?.length && (
-          <div className="banner success">
-            <span>
-              已保存 {state.catalog.length}{' '}
-              款商品历史状态。当前为部分快照，包含待核对的加站异常。
-            </span>
-            <Button variant="outline" onClick={() => setTab('catalog')}>
-              查看商品状态
-            </Button>
-          </div>
+          <section className="panel">
+            <div className="sectionhead">
+              <div><h2>CSV 经营复盘</h2><p>仅分析导入的报表。插件同步的曝光与推广请在数据分析中查看。</p></div>
+              <div className="buttons">
+                <Button onClick={() => setTab('data')}>导入报表</Button>
+                <Button variant="outline" onClick={() => setTab('analysis')}>数据分析<ArrowUpRight size={15}/></Button>
+                {!!state?.catalog?.length && <Button variant="ghost" onClick={() => setTab('catalog')}>商品快照（{state.catalog.length}）</Button>}
+              </div>
+            </div>
+          </section>
         )}
         {tab === 'collector' && <>
-          {!professional && !settingsOpen && collectorBar}
           <div className="shop-scoped-collector"><Collector
             preferredMall={scopeMall}
             onReview={(r) => {
@@ -1319,59 +1275,9 @@ function WorkbenchContent() {
                 </Empty>
               )}
             </section>
-            <div className="twocol">
-              <section className="panel">
-                <div className="sectionhead">
-                  <h2>一款商品的工作流</h2>
-                </div>
-                {[
-                  ['patrol', '01', '巡店预警', '实时红点 Windows 通知与健康异常核对'],
-                  [
-                    'images',
-                    '02',
-                    '上新工作台',
-                    '直达 18030 生图画布，完成洗图、生图与创意裂变',
-                  ],
-                  ['reviews', '03', '数据复盘', '记录动作，再看后续变化'],
-                ].map(([id, n, title, detail]) => (
-                  <button
-                    className="flowrow"
-                    key={id}
-                    onClick={() => setTab(id)}
-                  >
-                    <b>{n}</b>
-                    <span>
-                      <strong>{title}</strong>
-                      <small>{detail}</small>
-                    </span>
-                    <ArrowUpRight size={18} />
-                  </button>
-                ))}
-              </section>
-              <section className="panel">
-                <div className="sectionhead">
-                  <h2>连接状态</h2>
-                </div>
-                {[
-                  [
-                    '商家后台静默采集',
-                    '已升级无感巡航 · 在任务中心查看回执',
-                    'green',
-                  ],
-                  ['Windows 红点实时通知', '未处理每 10 分钟自动重推', 'green'],
-                  ['本地报表导入', '可使用', 'green'],
-                  ['18030 上新工作台画布', '点击上新即可直达', 'green'],
-                ].map(([label, status, color]) => (
-                  <div className="statusrow" key={label}>
-                    <span>{label}</span>
-                    <span className={'tag ' + color}>{status}</span>
-                  </div>
-                ))}
-                <p className="panelnote">
-                  经营数据通过 Temu 数据采集助手扩展接入。金额与成本可通过 CSV
-                  补充。报活动、改价与上架结果以平台为准。
-                </p>
-              </section>
+            <div className="buttons">
+              <Button variant="outline" onClick={() => setTab('reviews')}>查看行动记录</Button>
+              <Button variant="ghost" onClick={() => setTab('settings')}>调整观察线</Button>
             </div>
           </>
         )}
@@ -1552,11 +1458,7 @@ function WorkbenchContent() {
                 </>
               )}
             </section>
-            <section className="panel">
-              <div className="sectionhead">
-                <h2>导入记录</h2>
-                <span>{state?.fact_count || 0} 条日数据</span>
-              </div>
+            <Fold panel title="导入记录" hint={`${state?.batches?.length || 0} 批 · ${state?.fact_count || 0} 条日数据`}>
               {state?.batches?.length ? (
                 <div className="tablewrap">
                   <table>
@@ -1589,11 +1491,8 @@ function WorkbenchContent() {
                   暂无导入记录，尚未读取到商家后台的经营明细。
                 </p>
               )}
-            </section>
-            <section className="panel">
-              <div className="sectionhead">
-                <h2>已导入日期覆盖</h2>
-              </div>
+            </Fold>
+            <Fold panel title="已导入日期覆盖" hint={`${Object.keys(state?.coverage || {}).length} 天`}>
               <div className="coverage">
                 {Object.entries(state?.coverage || {})
                   .sort()
@@ -1606,7 +1505,7 @@ function WorkbenchContent() {
               <p className="panelnote">
                 有记录不代表当天商品已全量采齐，缺失日期不会自动补零。
               </p>
-            </section>
+            </Fold>
           </>
         )}
         {tab === 'image-stamp' && <ImageStamp />}
@@ -1696,8 +1595,17 @@ function WorkbenchContent() {
               <div className="sectionhead">
                 <h2>行动时间线</h2>
               </div>
-              {entries('review').length ? (
-                entries('review').map((e: Row) => (
+              <div className="formstack">
+                <TaskSwitch label="复查进度" value={reviewScope} onChange={setReviewScope} options={[
+                  {id: 'all', title: `全部 ${timeline.length}`},
+                  {id: 'due', title: `到期未查 ${timeline.filter(due).length}`},
+                  {id: 'done', title: '已复查'},
+                ]}/>
+                <Input type="search" value={reviewQuery} aria-label="搜索行动记录" placeholder="搜索商品、店铺、动作或备注"
+                  onChange={event => setReviewQuery(event.target.value)}/>
+              </div>
+              {matchingEntries.length ? (
+                matchingEntries.map((e: Row) => (
                   <article key={e.id} className="entry">
                     <div className="entryhead">
                       <strong>{e.payload.title}</strong>
@@ -1735,6 +1643,8 @@ function WorkbenchContent() {
                       )}
                   </article>
                 ))
+              ) : timeline.length ? (
+                <Button variant="ghost" onClick={() => {setReviewQuery(''); setReviewScope('all');}}>没有匹配记录，清除筛选</Button>
               ) : (
                 <Empty
                   title="让每次调整都有记录"
@@ -1757,11 +1667,11 @@ function WorkbenchContent() {
             </div>
             <div className="formstack">
               {[
-                ['min_impressions', '最低曝光样本'],
-                ['min_clicks', '最低点击样本'],
-                ['ctr', '点击率观察线（%）'],
-                ['order_ratio', '下单 / 点击比观察线（%）'],
-              ].map(([k, v]) => (
+                {title: '样本门槛', fields: [['min_impressions', '最低曝光样本'], ['min_clicks', '最低点击样本']]},
+                {title: '表现判断', fields: [['ctr', '点击率观察线（%）'], ['order_ratio', '下单 / 点击比观察线（%）']]},
+              ].map(group => <fieldset className="task-fields" key={group.title}>
+                <legend>{group.title}</legend>
+                {group.fields.map(([k, v]) => (
                 <Field key={k} name={v}>
                   <Input
                     type="number"
@@ -1774,6 +1684,7 @@ function WorkbenchContent() {
                   />
                 </Field>
               ))}
+              </fieldset>)}
               <Button
                 disabled={busy}
                 onClick={() =>
@@ -1787,6 +1698,7 @@ function WorkbenchContent() {
                 保存观察线
               </Button>
             </div>
+            <Fold title="指标计算说明" hint="点击率、下单比与贡献结余">
             <p className="panelnote">
               点击率 = 点击次数 ÷ 曝光次数。下单 / 点击比 = 订单数 ÷
               点击次数，只是粗略指标，不等同于后台访客支付转化率。
@@ -1795,6 +1707,7 @@ function WorkbenchContent() {
               贡献结余 = 结算收入 − 商品成本 − 履约成本 − 广告费 − 退款损失 −
               其他成本。均为当日商品合计；收入已扣除的费用不能再次扣除。缺一项即不显示结余。
             </p>
+            </Fold>
           </section>
         )}
           </div>

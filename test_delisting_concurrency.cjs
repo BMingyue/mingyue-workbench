@@ -302,6 +302,17 @@ async function fixture(browser, app, tabId, {hidden = false, shadow = false, cro
       const chat = document.querySelector('[data-chat]');
       chat.hidden = true;
       window.fixture.chatSteps = [];
+      chat.insertAdjacentHTML('beforebegin', `<form style="width:600px">
+        <input placeholder="请输入完整SKC ID"><button type="button">查询</button><button type="button">×</button>
+      </form>`);
+      chat.previousElementSibling.onclick = () => window.fixture.chatSteps.push('native-filter');
+      const search = get('wrong-dialog');
+      search.removeAttribute('role');
+      search.className = 'MDL_container';
+      get('close-search').outerHTML = `<svg id="close-search" data-testid="beast-core-modal-icon-close"
+        width="20" height="20" style="float:right"></svg>`;
+      search.querySelector('input').insertAdjacentHTML('afterend', '<button class="IPT_clear close">×</button>');
+      search.querySelector('.IPT_clear').onclick = () => window.fixture.chatSteps.push('clear');
       for (const sidebar of ['sidebar', 'sidebar-exact']) {
         get(sidebar).onclick = () => window.fixture.chatSteps.push('sidebar');
       }

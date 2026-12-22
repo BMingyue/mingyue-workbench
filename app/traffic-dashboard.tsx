@@ -472,6 +472,18 @@ export default function TrafficDashboard({
           </a>
         </div>
       </div>
+      <div className="analysis-index" role="group" aria-label="分析目录">
+        {[
+          ['.tt-top', '商品流量'], ['.tt-ads', '商品推广'], ['.tracking-store-prices', '出单价'], ['.tt-day-audit', '昨日对比'],
+        ].map(([selector, label]) => <button key={selector} type="button" onClick={event => {
+          const target = event.currentTarget.closest('.temu-traffic')?.querySelector<HTMLElement>(selector);
+          if (!target) return;
+          if (target instanceof HTMLDetailsElement) target.open = true;
+          target.tabIndex = -1;
+          target.focus({preventScroll: true});
+          target.scrollIntoView({block: 'start'});
+        }}>{label}</button>)}
+      </div>
       <details className="tt-status-fold">
         <summary>
           <span className="tt-status-dot" data-state={connected ? (attention ? 'attention' : 'connected') : 'offline'} aria-hidden="true" />

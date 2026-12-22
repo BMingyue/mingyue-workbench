@@ -77,6 +77,7 @@ const result={at:now,mode:'isolated headless browser; all API reads mocked; all 
   await verifySkcCopy('流量待关注',2,['4000','4001']);
   result.checks.push('健康预警、流量待关注分别复制本页和所选 SKC');
   await go('维护','商品状态');g=await selectAll('商品状态',45);await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal((await copyText()).split('\n').length,45);
+  await page.getByRole('button',{name:'展开进阶筛选'}).click();
   await page.getByLabel('加速器状态筛选',{exact:true}).selectOption('enabled');await group('商品状态').getByText('已选 0 / 22 条',{exact:true}).waitFor();
   await page.getByLabel('加速器状态筛选',{exact:true}).selectOption('all');await group('商品状态').getByText('已选 0 / 45 条',{exact:true}).waitFor();
   await page.getByLabel('加速器状态筛选',{exact:true}).selectOption('enabled');await group('商品状态').getByText('已选 0 / 22 条',{exact:true}).waitFor();
@@ -147,7 +148,7 @@ const result={at:now,mode:'isolated headless browser; all API reads mocked; all 
   await expectCopy(g,'复制所选 SPU',pageIds(50,100).spu);
   await expectCopy(g,'复制所选 SKC',pageIds(50,100).skc);
   await g.getByRole('button',{name:'仅看所选',exact:true}).click();
-  assert.equal(await pageNumber.inputValue(),'1');
+  assert.equal(await pageNumber.count(),0);
   assert.equal(await productChecks.count(),50);
   await g.getByRole('button',{name:'显示全部筛选结果',exact:true}).click();
   assert.equal(await pageNumber.inputValue(),'1');
@@ -155,17 +156,20 @@ const result={at:now,mode:'isolated headless browser; all API reads mocked; all 
   result.checks.push('上下分页联动，只选本页替换旧选择、调价表显示 50 个、切换仅看所选回到第一页');
   for(const [size,rows,pages] of [['20',20,6],['100',100,2],['200',115,1],['0',115,1],['50',50,3]]){
    await pageSize.selectOption(size);
-   assert.equal(await pageNumber.inputValue(),'1');
-   assert.equal(await pageNumber.locator('option').count(),pages);
    assert.equal(await productChecks.count(),rows);
-   if(pages===1)assert.deepEqual(await pageNumber.locator('option').allTextContents(),['第 1 / 1 页（1–115）']);
+   if (pages === 1) {
+    assert.equal(await pageNumber.count(), 0);
+   } else {
+    assert.equal(await pageNumber.inputValue(),'1');
+    assert.equal(await pageNumber.locator('option').count(),pages);
+   }
   }
   await pageSize.selectOption('20');
   await pageNumber.selectOption('4');
   await page.getByLabel('搜索商品状态',{exact:true}).fill('222055');
   await g.getByText('已选 0 / 2 条',{exact:true}).waitFor();
   assert.equal(await pageSize.inputValue(),'20');
-  assert.equal(await pageNumber.inputValue(),'1');
+  assert.equal(await pageNumber.count(),0);
   await page.getByLabel('搜索商品状态',{exact:true}).clear();
   await pageNumber.selectOption('6');
   await page.getByLabel('商品状态店铺',{exact:true}).selectOption('111');
@@ -190,7 +194,8 @@ const result={at:now,mode:'isolated headless browser; all API reads mocked; all 
   assert.equal(await productChecks.count(),1);
   result.checks.push('202 页时下拉保持 200 个选项，页码直达和末页翻页准确');
   currentProductCount=44;
-  await go('维护','采集任务中心');
+  await page.getByRole('button', {name:'全部功能', exact:true}).click();
+  await page.locator('[data-tool="collector"]').click();
   await page.keyboard.press('Control+k');
   await page.getByRole('option',{name:/^切换到专业模式/}).click();
   await page.locator('.stats button').filter({hasText:'商品目录'}).click();g=await selectAll('商品目录',60);await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal((await copyText()).split('\n').length,30);await g.getByRole('button',{name:'复制所选 SKU',exact:true}).click();assert.equal((await copyText()).split('\n').length,60);
@@ -198,6 +203,8 @@ const result={at:now,mode:'isolated headless browser; all API reads mocked; all 
   await page.getByLabel('选择扩展店铺',{exact:true}).selectOption('222');await group('商品目录').getByText('已选 0 / 0 条',{exact:true}).waitFor();await page.getByLabel('选择扩展店铺',{exact:true}).selectOption('111');await page.locator('.stats button').filter({hasText:'退货退款'}).click();g=await selectAll('退货退款',1);await g.getByRole('button',{name:'复制所选 订单号',exact:true}).click();assert.equal(await copyText(),'ORDER-2');
   await verifySkcCopy('退货退款',1,['RETURN-SKC']);
   result.checks.push('采集明细60行复制SPU/SKU/SKC去重、跨店排除、退货订单号及旧版 productSkcId 复制');
+  // The compact workbench no longer registers the legacy activity and daily routes.
+  if (process.env.WB_CURRENT_ROUTES_ONLY !== '1') {
   await go('维护','活动作业');g=await selectAll('活动核价',2);await g.getByRole('button',{name:'复制所选 SKU',exact:true}).click();assert.equal(await copyText(),'5201\n5202\n5203');await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal(await copyText(),'5001\n5002');await verifySkcCopy('活动核价',2,['5101','5102']);
   await verifySkcCopy('可报名商品',1,['5102']);
   await group('可报名商品').getByRole('button',{name:'清空选择',exact:true}).click();
@@ -209,17 +216,20 @@ const result={at:now,mode:'isolated headless browser; all API reads mocked; all 
   result.checks.push('活动核价、可报名商品及待核对明细均可复制 SKC，清空复制选择保留报名勾选');
   await go('巡店','日常巡检');g=await selectAll('今日待办',2);await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal(await copyText(),'6001\n6002');await verifySkcCopy('今日待办',2,['6101','6102']);await page.getByText('查看异常订单明细',{exact:true}).click();g=await selectAll('异常订单',3);await g.getByRole('button',{name:'复制所选 子订单号',exact:true}).click();assert.equal(await copyText(),'O1\nO2\nO3');g=await selectAll('流量对比',1);await g.getByRole('button',{name:'查看所选（1）',exact:true}).click();dialog=page.getByRole('dialog',{name:'流量对比所选清单',exact:true});await dialog.getByRole('button',{name:'复制所选表格',exact:true}).click();assert((await copyText()).includes('商品曝光量\t商品点击量\t支付订单数'));await page.keyboard.press('Escape');
   result.checks.push('每日待办SPU、3类异常订单批量复制、流量对比复制Excel');
-  await go('维护','运营辅助');await page.getByRole('button',{name:'开始核查',exact:true}).click();g=await selectAll('零销量候选',2);await g.getByRole('button',{name:'复制所选 SKU',exact:true}).click();assert.equal(await copyText(),'7201\n7202\n7203');await verifySkcCopy('零销量候选',2,['7101','7102']);await page.getByRole('button',{name:'读取本地活动数据',exact:true}).click();await verifySkcCopy('活动数据问题',1,['7101']);
+  } else {
+    result.skipped = ['活动作业', '日常巡检'];
+  }
+  await page.getByRole('button',{name:'全部功能',exact:true}).click();await page.locator('[data-tool="features"]').click();await page.getByRole('button',{name:'开始核查',exact:true}).click();g=await selectAll('零销量候选',2);await g.getByRole('button',{name:'复制所选 SKU',exact:true}).click();assert.equal(await copyText(),'7201\n7202\n7203');await verifySkcCopy('零销量候选',2,['7101','7102']);await page.getByRole('button',{name:'活动价格与资格',exact:true}).click();await page.getByRole('button',{name:'读取本地活动数据',exact:true}).click();await verifySkcCopy('活动数据问题',1,['7101']);
   await page.getByText('查看多活动最低安全价预览',{exact:true}).click();
   await verifySkcCopy('活动安全价',1,['7101']);
   await verifySkcCopy('加速器资格预览',1,['7101']);await page.getByLabel('运营辅助店铺',{exact:true}).selectOption('222');assert.equal(await group('零销量候选').count(),0);assert.equal(await group('活动数据问题').count(),0);
   result.checks.push('零销量SKU展开复制、活动问题批量选择、切店隐藏旧分析');
-  await go('维护','辅助与设置');await page.getByRole('button',{name:'历史商品目录',exact:true}).click();g=await selectAll('商品目录',2);await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal(await copyText(),'9001\n9002');await verifySkcCopy('商品目录',2,['9101','9102']);await page.getByLabel('搜索店铺商品状态',{exact:true}).fill('9101');await group('商品目录').getByText('已选 0 / 1 条',{exact:true}).waitFor();await selectAll('商品目录',1);await page.evaluate(()=>window.__copyFail=true);await group('商品目录').getByRole('button',{name:'复制所选 SKC',exact:true}).click();dialog=page.getByRole('dialog',{name:'商品目录所选清单',exact:true});await dialog.waitFor();
+  await page.getByRole('button',{name:'全部功能',exact:true}).click();await page.getByRole('button',{name:'历史商品目录',exact:true}).click();g=await selectAll('商品目录',2);await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal(await copyText(),'9001\n9002');await verifySkcCopy('商品目录',2,['9101','9102']);await page.getByLabel('搜索店铺商品状态',{exact:true}).fill('9101');await group('商品目录').getByText('已选 0 / 1 条',{exact:true}).waitFor();await selectAll('商品目录',1);await page.evaluate(()=>window.__copyFail=true);await group('商品目录').getByRole('button',{name:'复制所选 SKC',exact:true}).click();dialog=page.getByRole('dialog',{name:'商品目录所选清单',exact:true});await dialog.waitFor();
   const catalogManual=dialog.getByLabel('商品目录所选编号',{exact:true});
   assert.equal(await catalogManual.inputValue(),'9101');
   await dialog.getByRole('button',{name:'SPU',exact:true}).click();assert.equal(await catalogManual.inputValue(),'9001');await page.keyboard.press('Escape');await page.evaluate(()=>window.__copyFail=false);
   result.checks.push('历史目录复制/搜索复位，剪贴板拒绝后显示手动复制清单');
-  await go('维护','辅助与设置');await page.getByRole('button',{name:'历史页面快照',exact:true}).click();g=await selectAll('商品流量',2);await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal(await copyText(),'8002\n8001');await verifySkcCopy('商品流量',2,['8102','8101']);
+  await page.getByRole('button',{name:'全部功能',exact:true}).click();await page.getByRole('button',{name:'历史页面快照',exact:true}).click();g=await selectAll('商品流量',2);await g.getByRole('button',{name:'复制所选 SPU',exact:true}).click();assert.equal(await copyText(),'8002\n8001');await verifySkcCopy('商品流量',2,['8102','8101']);
   const flowSearch=page.getByLabel('搜索流量商品',{exact:true});
   await flowSearch.fill('8101');await g.getByText('已选 0 / 1 条',{exact:true}).waitFor();
   await expectCopy(g,'复制本页 SKC（2）',['8101','8102']);
@@ -227,7 +237,7 @@ const result={at:now,mode:'isolated headless browser; all API reads mocked; all 
   await verifySkcCopy('商品流量',1,['8201']);
   result.checks.push('历史流量按当前排序复制 SPU / SKC，支持 SKC 搜索，切店使用对应店铺编号');
   assert.equal(result.writes.length,0);assert.equal(result.errors.length,0);await page.screenshot({path:path.join(evidence,'history-flow.png'),fullPage:false});
-  await go('维护','辅助与设置');
+  await page.getByRole('button',{name:'全部功能',exact:true}).click();
   await page.getByRole('button',{name:'CSV 经营复盘',exact:true}).click();
   await verifySkcCopy('CSV商品复盘',1,['8850']);
   result.checks.push('CSV 经营复盘的 SPU 聚合记录可复制本页和所选 SKC');

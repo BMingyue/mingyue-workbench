@@ -39,14 +39,18 @@ function classify(order: Order, now: number) {
   const due = Date.parse((shipping ? order.shipBy : order.deliverBy) || '');
   const remaining = due - now;
   let state: State = 'normal';
-  if (order.stage === 'review' || !Number.isFinite(due) || due < Date.parse(order.createdAt || '')) {
+  let reason = '';
+  if (order.stage === 'review') reason = '状态或时间冲突';
+  else if (!Number.isFinite(due)) reason = shipping ? '缺少最晚发货时间' : '缺少预计送达时间';
+  else if (due < Date.parse(order.createdAt || '')) reason = '截止时间早于下单时间';
+  if (reason) {
     state = 'review';
   } else if (remaining <= 0) {
     state = shipping ? 'lateShip' : 'lateDelivery';
   } else if (remaining <= 24 * hour) {
     state = shipping ? 'soonShip' : 'soonDelivery';
   }
-  return {order, state, due, remaining};
+  return {order, state, due, remaining, reason};
 }
 
 export function useDeadlines(snapshot?: DeadlineSnapshot | null) {
@@ -70,11 +74,13 @@ export function useDeadlines(snapshot?: DeadlineSnapshot | null) {
       .sort((a,b) => (a.due || Infinity) - (b.due || Infinity));
     const counts = {lateShip:0, lateDelivery:0, soonShip:0, soonDelivery:0, review:0, normal:0};
     const alerts: string[] = [];
-    for (const {order, state} of rows) {
+    const reviewReasons = new Map<string, number>();
+    for (const {order, state, reason} of rows) {
       counts[state]++;
+      if (reason) reviewReasons.set(reason, (reviewReasons.get(reason) || 0) + 1);
       if (fresh && state !== 'normal' && state !== 'review') alerts.push(order.parentOrderSn + state);
     }
-    return {rows, counts, fresh, pending: alerts.length, signature: alerts.join(','), captured:snapshot?.captured};
+    return {rows, counts, reviewReasons, fresh, pending: alerts.length, signature: alerts.join(','), captured:snapshot?.captured};
   }, [now, snapshot]);
 }
 
@@ -98,9 +104,10 @@ export function OrderDeadlines({summary, version, busy, sync}: {
 }) {
   const [filter, setFilter] = useState<State | 'all' | null>(null);
   const [limit, setLimit] = useState(20);
-  const {counts, fresh, rows, captured} = summary;
+  const {counts, fresh, rows, captured, reviewReasons} = summary;
   const [major, minor, patch] = version.split('.').map(Number);
   const old = major === 0 && (minor < 33 || minor === 33 && patch < 9);
+  const needsDeliveryFix = major === 0 && minor === 33 && patch < 13 && reviewReasons.has('缺少预计送达时间');
   const selected = filter === 'all' ? rows : rows.filter(row => row.state === filter);
   function toggle(key: typeof filter) {
     setFilter(key === filter ? null : key);
@@ -114,10 +121,15 @@ export function OrderDeadlines({summary, version, busy, sync}: {
       <Button size="sm" variant="outline" disabled={busy || old} onClick={sync}>同步订单时效</Button>
     </div>
     {old ?
-      <p>当前助手 {version}，请重载明月工作台助手 0.33.9 或以上版本，并刷新商家后台。</p> :
+      <p>当前助手 {version}，请更新到 0.33.13 或以上版本，并刷新商家后台。</p> :
       !captured && <p>尚未同步操作节点。同步订单后，可查看待发货和在途订单的截止时间。</p>}
     {captured && !fresh && <p role="status">时效数据已过期或时间异常，请重新同步。超过 3 小时未更新的订单仅供核对，不计入当前预警。</p>}
-    {fresh && counts.review > 0 && <p role="status">有 {counts.review} 单缺少截止时间或状态冲突，请到订单列表核对。</p>}
+    {fresh && counts.review > 0 && <p role="status">
+      {Array.from(reviewReasons, ([reason, count]) => count + ' 单' + reason).join('，')}。
+      {!old && (needsDeliveryFix
+        ? '请将助手更新到 0.33.13 或以上版本，再同步订单时效。'
+        : '请在「待核对」中查看明细。')}
+    </p>}
     {captured && <div className="deadline-filters">
       {filters.map(key => <button key={key} type="button" aria-pressed={filter === key}
         data-level={fresh && counts[key] ? key.slice(0,4) : ''} onClick={() => toggle(key)}>
@@ -131,13 +143,13 @@ export function OrderDeadlines({summary, version, busy, sync}: {
         <a href="https://agentseller-us.temu.com/mmsos/orders.html" target="_blank" rel="noreferrer">打开美国站订单列表 ↗</a>
         <Button size="sm" variant="outline" onClick={() => toggle(null)}>收起</Button>
       </div>
-      {selected.slice(0,limit).map(({order,state,remaining}) => <details key={order.parentOrderSn}>
+      {selected.slice(0,limit).map(({order,state,remaining,reason}) => <details key={order.parentOrderSn}>
         <summary>
           <span>{order.parentOrderSn}</span>
           <span>{order.fulfillmentMode === 1 ? '平台' : '卖家'}发货</span>
-          <span>{order.stage === 'review' ? '订单状态冲突' : order.stage === 'ship'
+          <span>{order.stage === 'review' ? '订单节点待确认' : order.stage === 'ship'
             ? '最晚发货 ' + beijingTime(order.shipBy) : '预计送达 ' + beijingTime(order.deliverBy)}</span>
-          <b data-level={fresh ? state.slice(0,4) : ''}>{state === 'review' ? '节点待核对' : labels[state] + ' · ' + duration(remaining)}</b>
+          <b data-level={fresh ? state.slice(0,4) : ''}>{reason || labels[state] + ' · ' + duration(remaining)}</b>
         </summary>
         <div className="deadline-nodes">
           {[['订单创建',order.createdAt],['转待发货',order.readyAt],['要求最晚发货',order.shipBy],

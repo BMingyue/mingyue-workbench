@@ -145,7 +145,7 @@ class StorageTests(unittest.TestCase):
         stored = self.db.execute("SELECT payload FROM collector_records WHERE dataset='shop_alerts' AND mall_id='12'").fetchone()
         self.assertEqual(json.loads(stored[0])['episodeStartedAt'], first['observed_at'])
 
-    def test_each_upload_type_rolls_ten_and_active_product_snapshot_survives(self):
+    def test_large_archives_roll_five_others_ten_and_active_product_snapshot_survives(self):
         meta = {'source': 'browser_extension', 'source_mall_id': '12', 'complete': True,
                 'sale_scope': 'on_sale', 'total': 1, 'collected_skc_count': 1}
         active = self.ingest(PRODUCTS, [{'spuId': '1001', 'skcId': '2001', 'onSale': True}], crawl_result=meta)
@@ -157,7 +157,8 @@ class StorageTests(unittest.TestCase):
                 for i in range(12):
                     latest.append(self.ingest(path, [], observed=self.now + timedelta(seconds=i+1))['id'])
                 self.ingest(path, [], mall='34')
-                expected = latest[-10:][::-1]
+                keep = 5 if path in (PRODUCTS, '/api/client/products/activities/upload') else 10
+                expected = latest[-keep:][::-1]
                 if path == PRODUCTS:
                     expected.append(active['id'])
                 self.assertEqual(self.archive_ids(path, '12'), expected)
@@ -253,8 +254,8 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
             self.assertEqual(list(path.parent.iterdir()), [path])
             self.assertEqual(dry['protected'][0]['id'], 'active')
-            self.assertEqual(dry['paths'][PRODUCTS]['removable_rows'], 3)
-            self.assertEqual(dry['removable_rows'], 17)
+            self.assertEqual(dry['paths'][PRODUCTS]['removable_rows'], 8)
+            self.assertEqual(dry['removable_rows'], 22)
             self.assertGreater(dry['estimated_reclaim_bytes'], 0)
             applied = cli('--apply')
             self.assertEqual(applied['deleted_rows'], dry['removable_rows'])
@@ -265,8 +266,8 @@ class StorageTests(unittest.TestCase):
             try:
                 self.assertEqual(before, business_dump(db))
                 ids = {r[0] for r in db.execute('SELECT id FROM collector_payloads')}
-                self.assertTrue({'active', 'recent', 'custom', 'alert13'} <= ids)
-                self.assertFalse({'expired', 'product1', 'alert12'} & ids)
+                self.assertTrue({'active', 'recent', 'custom', 'alert13', 'product9'} <= ids)
+                self.assertFalse({'expired', 'product1', 'product8', 'alert12'} & ids)
             finally:
                 db.close()
 

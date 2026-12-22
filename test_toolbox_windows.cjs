@@ -6,6 +6,7 @@ const proof = process.env.WORKBENCH_TEST_EVIDENCE_DIR;
 const localChrome = require('node:path').join(__dirname,'runtime/gpt-chrome/chrome-win64/chrome.exe');
 const executablePath = process.env.WORKBENCH_TEST_CHROME || (fs.existsSync(localChrome) ? localChrome : undefined);
 const storeKey = 'workbench.panel.visibility.v1';
+const {version} = require('./browser_extension/manifest.json');
 
 async function setup(t, path, files, enabled = {}) {
   const browser = await chromium.launch({headless:true, executablePath});
@@ -21,7 +22,7 @@ async function setup(t, path, files, enabled = {}) {
     route.fulfill({contentType:'text/html;charset=utf-8', body:'<!doctype html><html><body style="margin:0;background:#ebefea"><div style="padding:24px;color:#4a5b68;font:16px system-ui">Seller Central　/　页面工具演示</div><button id="native">原生控件</button></body></html>'}) :
     route.abort());
   await page.goto('https://agentseller-us.temu.com/' + path);
-  await page.evaluate(({enabled,storeKey}) => {
+  await page.evaluate(({enabled,storeKey,version}) => {
     const state = window.mockStore = {[storeKey]: enabled};
     const listeners = [];
     window.commands = [];
@@ -39,7 +40,7 @@ async function setup(t, path, files, enabled = {}) {
         },
       },
       runtime:{
-        getManifest:()=>({version:'0.33.10'}), onMessage:{addListener(){}},
+        getManifest:()=>({version}), onMessage:{addListener(){}},
         sendMessage:async msg=>{
           commands.push(msg.type);
           return {ok:true, mallId:'123', mall_id:'123', price_presets:[], pending:0,
@@ -49,7 +50,7 @@ async function setup(t, path, files, enabled = {}) {
         },
       },
     };
-  },{enabled,storeKey});
+  },{enabled,storeKey,version});
   for (const file of ['workbench-panel-theme','workbench-panel-drag',...files]) {
     await page.addScriptTag({path:'browser_extension/'+file+'.js'});
   }

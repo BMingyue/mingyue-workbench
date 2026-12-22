@@ -1,5 +1,8 @@
 """Local collector commands and per-browser extension heartbeats."""
 import json,re,uuid,threading,os,tempfile,math,sqlite3,time
+from copy import deepcopy
+from dataclasses import dataclass, field
+from hashlib import sha256
 from datetime import datetime,timezone
 from pathlib import Path
 from sync_audit import ads_date_range, orders_date_range, validated_mall
@@ -9,13 +12,14 @@ def version_at_least(value,minimum):
  try:return tuple(int(part) for part in str(value).split('.'))>=minimum
  except (TypeError,ValueError):return False
 
-def _atomic_write(path, content):
+def _atomic_write(path, content, *, durable=True):
  with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name+'.', suffix='.tmp', delete=False) as stream:
   temporary=Path(stream.name)
   try:
    stream.write(content)
    stream.flush()
-   os.fsync(stream.fileno())
+   if durable:
+    os.fsync(stream.fileno())
    stream.close()
    for attempt in range(6):
     try:
@@ -47,17 +51,17 @@ def _decode(content):
  return state
 
 def _encode(state):
- return json.dumps(state,ensure_ascii=False).encode('utf-8')
+ return json.dumps(state,ensure_ascii=False,separators=(',', ':')).encode('utf-8')
 
 def _load(path):
  backup=path.with_suffix('.bak')
  raw=None
  try:
   raw=path.read_bytes()
-  return _decode(raw)
+  return _decode(raw), raw
  except FileNotFoundError:
   if not backup.exists():
-   return _decode(b'{}')
+   return _decode(b'{}'), None
  except (ValueError,TypeError):
   pass
 
@@ -72,8 +76,84 @@ def _load(path):
  if raw is not None:
   evidence=path.with_name('collector-control.corrupt-'+uuid.uuid4().hex+'.json')
   _atomic_write(evidence,raw)
- _atomic_write(path,_encode(state))
- return state
+ raw=_encode(state)
+ _atomic_write(path,raw)
+ return state, raw
+
+
+@dataclass
+class _ControlFile:
+    path: Path
+    stamp: tuple | None
+    state: dict
+    raw: bytes | None
+    backup_time: float = -math.inf
+    response: tuple[str, bytes] | None = None
+    expires: float = 0
+    history: dict = field(default_factory=dict)
+
+
+# One file per workbench. Keep at most one decoded snapshot and its HTTP representation.
+_latest = None
+
+
+def _stamp(path):
+    try:
+        info = path.stat()
+        return info.st_ino, info.st_mtime_ns, info.st_size
+    except FileNotFoundError:
+        return None
+
+
+def _current(data):
+    global _latest
+    path = Path(data).absolute() / 'collector-control.json'
+    stamp = _stamp(path)
+    if _latest is None or _latest.path != path or _latest.stamp != stamp:
+        state, raw = _load(path)
+        _latest = _ControlFile(path, stamp, state, raw)
+        try:
+            age = time.time() - path.with_suffix('.bak').stat().st_mtime
+            _latest.backup_time = time.monotonic() - max(age, 0)
+        except FileNotFoundError:
+            pass
+    return _latest
+
+
+def _encode_control(state, previous):
+    # Heartbeats usually leave both arrays unchanged. When progress changes,
+    # reuse only unchanged terminal rows from the previous snapshot.
+    history = {}
+    parts = [b'{']
+    for name, value in state.items():
+        if len(parts) > 1:
+            parts.append(b',')
+        parts.extend((_encode(name), b':'))
+        if name in ('commands', 'task_runs'):
+            prior_rows, payload, cache = previous.get(name, (None, None, {}))
+            if prior_rows == value:
+                history[name] = previous[name]
+                parts.append(payload)
+                continue
+            rows = []
+            updated = {}
+            for row in value:
+                if row.get('status') in TERMINAL:
+                    key = row.get('id')
+                    old, encoded = cache.get(key, (None, None))
+                    if old != row:
+                        encoded = _encode(row)
+                    updated[key] = (row, encoded)
+                else:
+                    encoded = _encode(row)
+                rows.append(encoded)
+            payload = b'[' + b','.join(rows) + b']'
+            history[name] = (value, payload, updated)
+        else:
+            payload = _encode(value)
+        parts.append(payload)
+    parts.append(b'}')
+    return b''.join(parts), history
 
 STAGE_LABELS = {
     'products': '在售商品', 'activities': '当前活动报名', 'accelerators': '加速器状态',
@@ -218,60 +298,120 @@ def status_counts(records):
     return counts
 
 
+def _snapshot(current, *, for_bridge=False):
+    # Mutable copies for live commands and client metadata. Historical runs are
+    # read-only here and replaced on update, avoiding a full history copy per tick.
+    state = dict(current.state)
+    state['clients'] = {key: dict(client) for key, client in state['clients'].items()}
+    state['commands'] = [deepcopy(cmd) if cmd.get('status') in LIVE or 'progress_state' not in cmd else cmd
+                         for cmd in state['commands']]
+    checked_at = time.time()
+    expires = math.inf
+
+    def expired(stamp, ttl):
+        nonlocal expires
+        remaining = ttl - age_seconds(stamp)
+        if remaining < 0:
+            return True
+        expires = min(expires, checked_at + remaining)
+        return False
+
+    for key, client in list(state['clients'].items()):
+        stamp = client.get('at')
+        if expired(stamp, 7 * 86400):
+            del state['clients'][key]
+        else:
+            client['online'] = not expired(stamp, 120)
+    for command in state['commands']:
+        stamp = command.get('started') or command['created']
+        timeout = 1800
+        timeout_message = '等待或执行超过 30 分钟，请检查插件并重新同步'
+        if command['status'] == 'running':
+            stamp = command.get('updated_at') or stamp
+            if command.get('cancel_requested'):
+                cancel_stamp = command.get('cancel_requested_at') or stamp
+                if expired(cancel_stamp, 20):
+                    finish(command, 'cancelled', '插件未及时响应取消请求，已自动中止采集任务')
+                continue
+            stamp = command.get('last_progress_at') or stamp
+            claimed_ver = command.get('claimed_version') or state['clients'].get(command.get('claimed_by', ''), {}).get('version')
+            if version_at_least(claimed_ver, (0,24,0)):
+                timeout = 180
+                timeout_message = '采集任务超过 3 分钟未收到插件进度更新，已自动中止，请重新采集'
+        if command['status'] in LIVE and expired(stamp, timeout):
+            finish(command, 'failed', timeout_message)
+        if command['status'] == 'queued' and command.get('target_client'):
+            target = state['clients'].get(command['target_client'], {})
+            if not target.get('online') or target.get('mall_id') != command['mall_id']:
+                command['target_client'] = ''
+    if for_bridge:
+        # The bridge computes pending/claim state from commands; _save updates
+        # the run history once, after applying the heartbeat.
+        state['task_runs'] = list(state['task_runs'])
+        return state, expires
+    update_runs(state)
+    active = [run for run in state['task_runs'] if run.get('command_id') and run['status']=='running']
+    for client in state['clients'].values():
+        task = client.get('task_state') or {}
+        if client['online'] and task.get('status') in ('running','paused'):
+            active.append({key: client.get(key) for key in ('client_id','browser','mall_id','store_name','at')} | task)
+    state['active_tasks'] = active
+    active_clients = len({run.get('client_id') for run in active})
+    state['summary'] = dict(status_counts(state['commands']), total=len(state['commands']), active_clients=active_clients)
+    state['task_summary'] = dict(status_counts(state['task_runs']), total=len(state['task_runs']), active_clients=active_clients)
+    return state, expires
+
+
 def read(data):
     with LOCK:
-        state = _load(Path(data) / 'collector-control.json')
-        for key, client in list(state['clients'].items()):
-            age = age_seconds(client.get('at'))
-            if age > 7 * 86400:
-                del state['clients'][key]
-            else:
-                client['online'] = age <= 120
-        for command in state['commands']:
-            stamp = command.get('started') or command['created']
-            timeout = 1800
-            timeout_message = '等待或执行超过 30 分钟，请检查插件并重新同步'
-            if command['status'] == 'running':
-                stamp = command.get('updated_at') or stamp
-                if command.get('cancel_requested'):
-                    cancel_stamp = command.get('cancel_requested_at') or stamp
-                    if age_seconds(cancel_stamp) > 20:
-                        finish(command, 'cancelled', '插件未及时响应取消请求，已自动中止采集任务')
-                    continue
-                stamp = command.get('last_progress_at') or stamp
-                claimed_ver = command.get('claimed_version') or state['clients'].get(command.get('claimed_by', ''), {}).get('version')
-                if version_at_least(claimed_ver, (0,24,0)):
-                    timeout = 180
-                    timeout_message = '采集任务超过 3 分钟未收到插件进度更新，已自动中止，请重新采集'
-            if command['status'] in LIVE and age_seconds(stamp) > timeout:
-                finish(command, 'failed', timeout_message)
-            if command['status'] == 'queued' and command.get('target_client'):
-                target = state['clients'].get(command['target_client'], {})
-                if not target.get('online') or target.get('mall_id') != command['mall_id']:
-                    command['target_client'] = ''
-        update_runs(state)
-        active = [run for run in state['task_runs'] if run.get('command_id') and run['status']=='running']
-        for client in state['clients'].values():
-            task = client.get('task_state') or {}
-            if client['online'] and task.get('status') in ('running','paused'):
-                active.append({key: client.get(key) for key in ('client_id','browser','mall_id','store_name','at')} | task)
-        state['active_tasks'] = active
-        active_clients = len({run.get('client_id') for run in active})
-        state['summary'] = dict(status_counts(state['commands']), total=len(state['commands']), active_clients=active_clients)
-        state['task_summary'] = dict(status_counts(state['task_runs']), total=len(state['task_runs']), active_clients=active_clients)
-        return state
+        state, _ = _snapshot(_current(data))
+        # Public callers may edit the returned graph before calling write().
+        return deepcopy(state)
 
 
-def write(data,state):
-    path = Path(data) / 'collector-control.json'
+def response(data):
+    """Serve cached control JSON only until the next heartbeat/command boundary."""
     with LOCK:
-        update_runs(state)
-        persisted = {key:value for key,value in state.items() if key not in ('active_tasks','summary','task_summary')}
-        if path.exists():
-            previous = path.read_bytes()
-            _decode(previous)
-            _atomic_write(path.with_suffix('.bak'),previous)
-        _atomic_write(path,_encode(persisted))
+        current = _current(data)
+        if current.response is None or time.time() >= current.expires:
+            state, current.expires = _snapshot(current)
+            raw, current.history = _encode_control(state, current.history)
+            current.response = ('"' + sha256(raw).hexdigest() + '"', raw)
+        return current.response
+
+
+def _structure(state):
+    # A queue transition, including timeout and cancellation, must survive a
+    # power failure. Progress counters, messages and heartbeat times may lag.
+    return (
+        state['auto_policies'],
+        [(cmd['id'], cmd['status'], cmd.get('target_client'), cmd.get('claimed_by'), cmd.get('cancel_requested'))
+         for cmd in state['commands']],
+        {run['id']: run.get('status') for run in state['task_runs'] if run.get('id')},
+        {key: client.get('mall_id') for key, client in state['clients'].items()},
+    )
+
+
+def _save(data, state):
+    global _latest
+    current = _current(data)
+    path = current.path
+    update_runs(state)
+    persisted = {key: value for key, value in state.items() if key not in ('active_tasks', 'summary', 'task_summary')}
+    durable = current.raw is None or _structure(current.state) != _structure(persisted)
+    raw, history = _encode_control(persisted, current.history)
+    backup_time = current.backup_time
+    if current.raw is not None and (durable or time.monotonic() - backup_time >= 30):
+        _atomic_write(path.with_suffix('.bak'), current.raw)
+        backup_time = time.monotonic()
+    _atomic_write(path, raw, durable=durable)
+    _latest = _ControlFile(path, _stamp(path), persisted, raw, backup_time, history=history)
+
+
+def write(data, state):
+    with LOCK:
+        _save(data, deepcopy(state))
+
 
 def set_auto_policy(data,body):
  with LOCK:
@@ -486,6 +626,9 @@ def update_client(state, body, identity):
         if run is None:
             run = {'id':run_id, 'created_at':identity['at']}
             state['task_runs'].append(run)
+        else:
+            index = state['task_runs'].index(run)
+            run = state['task_runs'][index] = dict(run)
         run.update(**identity, updated_at=identity['at'])
         run.update(task)
     return client
@@ -552,10 +695,10 @@ def claim_command(command, identity):
 
 def bridge(data, body):
     with LOCK:
-        state = read(data)
+        state, _ = _snapshot(_current(data), for_bridge=True)
         client_id = str(body.get('client_id') or '').strip()
         if not re.fullmatch('[A-Za-z0-9_-]{8,80}', client_id):
-            return {'command':None, 'pending':False, 'cancel_requested':False, 'auto_policy':_policy_for(state,'')}
+            return {'command':None, 'pending':False, 'cancel_requested':False, 'auto_policy':dict(_policy_for(state,''))}
         mall = str(body.get('mall_id') or '').strip()
         if not re.fullmatch('[0-9]+', mall):
             mall = ''
@@ -564,7 +707,7 @@ def bridge(data, body):
         message = str(body.get('message') or '')[:500]
         identity = {'client_id':client_id, 'mall_id':mall, 'browser':browser, 'store_name':store,
                     'version':str(body.get('version') or ''), 'message':message, 'at':now()}
-        client = update_client(state, body, identity)
+        client = update_client(state, deepcopy(body), identity)
         state['heartbeat'] = identity
         command = None
         cancel_requested = False
@@ -620,12 +763,14 @@ def bridge(data, body):
                 command = item
                 break
         if command is None and can_claim and body.get('claim') is True and not body.get('blocked_reason') and body.get('scheduled_stages'):
+            # Include any timeout/cancellation above in the automatic retry window.
+            update_runs(state)
             command = scheduled_command(state, identity, client, body['scheduled_stages'])
             if command:
                 claim_command(command, identity)
         pending = any(item['status'] in LIVE and item['mall_id']==mall and compatible(item,identity['version'])
                       and (not item.get('target_client') or item['target_client']==client_id)
                       and (not item.get('claimed_by') or item['claimed_by']==client_id) for item in state['commands'])
-        write(data, state)
-        return {'command':command, 'pending':pending, 'cancel_requested':cancel_requested, 'supports_schedule':True, 'supports_order_deadlines':True,
-                'auto_policy':_policy_for(state,client_id,mall)}
+        _save(data, state)
+        return {'command':deepcopy(command), 'pending':pending, 'cancel_requested':cancel_requested, 'supports_schedule':True, 'supports_order_deadlines':True,
+                'auto_policy':dict(_policy_for(state,client_id,mall))}

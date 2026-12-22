@@ -111,6 +111,8 @@ def _product_alert_details(product, boost, from_stale):
         'acceleratorResolved': boost, 'acceleratorFromStale': from_stale,
         'imageUrl': images[0] if images else '', 'images': images[:3],
         'activityNames': product.get('activityNames') or [],
+        'activitySoldOut': product.get('activitySoldOut') is True,
+        'soldOutActivityNames': list(product.get('soldOutActivityNames') or []),
         'acceleratorStatusLabel': '流量长期加速中' if product.get('longTermBoost') else product_operations.BOOST_LABELS.get(boost, '待确认'),
         'activityStatusLabel': product.get('activityStatusLabel') or '',
         'saleStatusLabel': product.get('saleStatusLabel') or '',
@@ -164,8 +166,11 @@ def _hot_alert(product, attention):
         reasons.append(HOT_ACTIVITY_STOCK)
         rows = product.get('lowActivityStockSkus') or []
         lowest = min((row['remainingStock'] for row in rows if row.get('remainingStock') is not None), default=None)
-        text = f"活动剩余库存不足 {product.get('stockThreshold', 10)} 件"
-        if lowest is not None:
+        activity_threshold = product.get('activityStockThreshold', product.get('stockThreshold', 10))
+        text = f"活动剩余库存不足 {activity_threshold} 件"
+        if lowest == 0:
+            text = f'活动库存已售罄（{len(rows)} 个规格，剩 0 件）'
+        elif lowest is not None:
             text += f'（{len(rows)} 个规格，最低剩 {lowest} 件）'
         details['hotActivityStockText'] = text
         summary.append(text)
@@ -189,19 +194,28 @@ def health_anomalies(connect, mall_id, data=None):
         if attention and not is_hot and not long_term:
             continue
         activity = product.get('activityStatus')
+        sold_out = product.get('activitySoldOut') is True
+        only_scheduled = product.get('activityOnlyScheduled') is True
+        has_live = product.get('hasLiveActivity', activity == 'enrolled')
         boost, from_stale = product_operations.resolve_effective_accelerator(product)
         strategy = product.get('strategy') or {}
         hot_reasons, hot_details = _hot_alert(product, attention) if is_hot else ([], {})
         reasons = list(hot_reasons)
         if activity == 'enrolled' and not attention and not long_term:
-            if product.get('fluxNewProductPending') is not True:
+            if not has_live and sold_out:
+                if boost == 'enabled':
+                    reasons.append('无活动却有加速器')
+                reasons.append('活动库存已售罄（仅待生效场次）')
+            elif not has_live and only_scheduled and boost == 'enabled':
+                reasons.append('活动未生效却有加速器')
+            elif product.get('fluxNewProductPending') is not True:
                 if boost == 'unknown':
                     reasons.append('加速器状态无法确认')
                 elif boost != 'enabled':
                     reasons.append('有活动无加速器')
             if product.get('activityFreshness', {}).get('stale'):
                 reasons.append('活动记录过期/可能误报')
-            if strategy.get('presetMatched'):
+            if has_live and strategy.get('presetMatched'):
                 if product.get('priceTier') not in {'missing_price', 'unmatched'}:
                     if strategy.get('hasActivityBelowBare'):
                         reasons.append('活动价低于裸跑底线')
@@ -212,8 +226,11 @@ def health_anomalies(connect, mall_id, data=None):
                         reasons.append('加速器申报价异常（低于活动价或底线）')
                     elif strategy.get('hasBoostPriceSpreadTooWide'):
                         reasons.append('加速器未压价到位')
-        elif not long_term and not attention and activity == 'none' and boost == 'enabled':
-            reasons.append('无活动却有加速器')
+        elif not long_term and not attention and activity == 'none':
+            if boost == 'enabled':
+                reasons.append('无活动却有加速器')
+            if sold_out:
+                reasons.append('活动库存已售罄')
         if not reasons:
             if (activity in {'none', 'enrolled'}
                     and not product.get('activityFreshness', {}).get('stale')
@@ -234,11 +251,13 @@ def health_anomalies(connect, mall_id, data=None):
     items = [item | {'cleared': key in cleared} for key, item in raw_items]
 
     def priority(item):
-        if item['priority'] == 'normal':
-            return (1, 0, '')
         if item['cleared']:
-            return (2, 0, '')
-        return (0, HOT_REASON_ORDER.index(item['hotReasons'][0]), item['spuId'])
+            return (3, 0, item['spuId'])
+        if item['priority'] == 'hot':
+            return (0, HOT_REASON_ORDER.index(item['hotReasons'][0]), item['spuId'])
+        if item.get('activitySoldOut') is True:
+            return (1, 0 if item.get('acceleratorResolved') == 'enabled' else 1, item['spuId'])
+        return (2, 0, item['spuId'])
 
     return sorted(items, key=priority)
 
@@ -350,16 +369,26 @@ def inventory_alerts(connect, mall_id, data=None):
             if has_observed_stock and not product.get('activityFreshness', {}).get('stale'):
                 resolved_spus.add(product['spuId'])
             continue
-        threshold = product['stockThreshold']
+        warehouse_threshold = product['stockThreshold']
+        activity_threshold = product.get('activityStockThreshold', warehouse_threshold)
         types, reasons, buckets = [], [], []
-        for kind, rows, field, label in (
-                ('warehouse', warehouse, 'availableStock', '店铺可售库存'),
-                ('activity', activity, 'remainingStock', '活动剩余库存')):
+        for kind, rows, field, label, threshold in (
+                ('warehouse', warehouse, 'availableStock', '店铺可售库存', warehouse_threshold),
+                ('activity', activity, 'remainingStock', '活动剩余库存', activity_threshold)):
             buckets.append(sorted((row['skcId'], row['skuId'], int(row[field] > 0)) for row in rows))
             if rows:
                 types.append(kind)
-                reasons.append(f'{label}不足 {threshold} 件（{len(rows)} 个规格）')
-        identity = [product['spuId'], threshold, *buckets]
+                zero_count = sum(row[field] == 0 for row in rows) if kind == 'activity' else 0
+                if zero_count == len(rows):
+                    reasons.append(f'活动库存已售罄（剩 0 件，共 {len(rows)} 个规格）')
+                elif zero_count:
+                    reasons.append(f'活动库存已售罄（含 {zero_count} 个规格剩 0 件，共 {len(rows)} 个规格不足 {threshold} 件）')
+                else:
+                    reasons.append(f'{label}不足 {threshold} 件（{len(rows)} 个规格）')
+        identity = [product['spuId'], warehouse_threshold]
+        if activity_threshold != warehouse_threshold:
+            identity.append(activity_threshold)
+        identity.extend(buckets)
         key = 'inventory:' + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
         active_keys_by_spu.setdefault(product['spuId'], set()).add(key)
         images = [url for url in product.get('images', []) if isinstance(url, str) and url.startswith('https://')]
@@ -372,7 +401,8 @@ def inventory_alerts(connect, mall_id, data=None):
             'minActivityRemainingStock': min((s['activeRemainingStock'] for s in active_skus
                                               if s.get('activeRemainingStock') is not None),
                                              default=min((r['remainingStock'] for r in activity), default=None)),
-            'stockThreshold': threshold, 'stockSummary': '；'.join(reasons), 'reasons': reasons,
+            'stockThreshold': warehouse_threshold, 'activityStockThreshold': activity_threshold,
+            'stockSummary': '；'.join(reasons), 'reasons': reasons,
             'isHot': bool(product.get('isHot')), 'trackingStageLabel': product.get('trackingStageLabel', ''),
             'imageUrl': images[0] if images else '', 'images': images[:3]}))
     _prune_resolved_clears(connect, mall, 'inventory', active_keys_by_spu, resolved_spus)
@@ -382,14 +412,19 @@ def inventory_alerts(connect, mall_id, data=None):
     items = [item | {'cleared': key in cleared} for key, item in raw_items]
     def minimum(value):
         return float('inf') if value is None else value
-    items.sort(key=lambda item: (not item['isHot'], item['minAvailableStock'] != 0,
-                                 minimum(item['minAvailableStock']), minimum(item['minActivityRemainingStock']),
+    items.sort(key=lambda item: (item['cleared'], not item['isHot'],
+                                 item['minActivityRemainingStock'] != 0, item['minAvailableStock'] != 0,
+                                 minimum(item['minActivityRemainingStock']), minimum(item['minAvailableStock']),
                                  item['spuId']))
     coverage = data.get('stockCoverage') or {'observedSkus': 0, 'missingSkus': 0, 'totalSkus': 0}
     return {'items': items, 'stockCoverage': coverage,
+            'stockThreshold': data.get('stockThreshold', 10),
+            'activityStockThreshold': data.get('activityStockThreshold', data.get('stockThreshold', 10)),
             'unclearedCount': sum(not item['cleared'] for item in items),
             'warehousePendingCount': sum(not item['cleared'] and 'warehouse' in item['stockTypes'] for item in items),
             'activityPendingCount': sum(not item['cleared'] and 'activity' in item['stockTypes'] for item in items),
+            'soldOutActivityPendingCount': sum(not item['cleared'] and item['minActivityRemainingStock'] == 0
+                                               for item in items),
             'hotPendingCount': sum(not item['cleared'] and item['isHot'] for item in items),
             'hotActivityPendingCount': sum(not item['cleared'] and item['isHot'] and 'activity' in item['stockTypes'] for item in items),
             'gap': '尚未采集到店铺可售库存（请重载 0.29.0 扩展并同步在售商品）；当前已先监控活动剩余库存'
@@ -561,7 +596,7 @@ def snapshot(connect, mall_id, now=None, *, refresh=None):
     if now.tzinfo is None:
         now = now.replace(tzinfo=SHANGHAI)
     now = now.astimezone(timezone.utc)
-    ops = product_operations.state(connect, mall, now=now, refresh=refresh)
+    ops = product_operations.dashboard_view(connect, mall, now, refresh)
     sources = dict(ops.get('sources') or {})
     sources.update(_collector_source_freshness(connect, mall, now))
     health = health_anomalies(connect, mall, data=ops)

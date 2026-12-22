@@ -4,7 +4,7 @@
 const WB_PATHS = new Set(['/api/client/order-deadlines','/api/client/shop-alerts','/api/client/products/accelerators/upload','/api/client/flow-overviews','/api/client/products/upload','/api/client/products/activities/upload','/api/client/orders/upload','/api/client/returns/upload','/api/client/shipping/upload','/api/client/ads/save','/api/client/daily-audits']);
 const WB_PREFIX='workbench.outbox.v1.';
 const WB_CLIENT_KEY='workbench.browser.identity.v1';
-let wbQueueLock=Promise.resolve(),wbFlushLock=null;
+let wbQueueLock=Promise.resolve();
 const wbSerial=fn=>{const task=wbQueueLock.then(fn);wbQueueLock=task.catch(()=>{});return task};
 function wbBrowserName(){return /Edg\//.test(navigator.userAgent)?'Edge':/Chrome\//.test(navigator.userAgent)?'Chrome':/Firefox\//.test(navigator.userAgent)?'Firefox':'Chromium'}
 function wbAuthUrl(value){
@@ -101,57 +101,212 @@ function wbClean(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!/phone|password|cookie|token|authorization|requestheaders|anti.content/i.test(key)).map(([k,v])=>[k,wbClean(v)]));
  return value;
 }
-async function wbStatus(){
- const all=await chrome.storage.local.get(null);
- return {pending:Object.keys(all).filter(k=>k.startsWith(WB_PREFIX)).length,...(all['workbench.status.v1']||{}),url:WORKBENCH_CONFIG.ui};
+// All index reads and mutations run under wbSerial. Never hold that lock across HTTP.
+const WB_INDEX='workbench.outboxIndex.v1';
+const WB_STATUS='workbench.status.v1';
+const wbLaneTasks=new Map();
+const wbWaitingUploads=[];
+let wbUploadSlots=3;
+let wbGzipProbe=null;
+
+function wbEntry(key,payload,bytes){
+ return {
+  key,path:payload.path,mall_id:String(payload.body?.mall_id||''),
+  observed_at:payload.observed_at,bytes
+ };
 }
+
+async function wbOutboxIndex(){
+ const storage=chrome.storage.local;
+ const saved=(await storage.get(WB_INDEX))[WB_INDEX];
+ if(Array.isArray(saved))return saved;
+
+ // Import the pre-index outbox once. Older Firefox versions lack getKeys.
+ const legacy=typeof storage.getKeys==='function'?null:await storage.get();
+ const keys=legacy?Object.keys(legacy):await storage.getKeys();
+ const index=[];
+ for(const key of keys){
+  if(!key.startsWith(WB_PREFIX))continue;
+  const payload=legacy?legacy[key]:(await storage.get(key))[key];
+  if(payload)index.push(wbEntry(key,payload,new TextEncoder().encode(JSON.stringify(payload)).length));
+ }
+ index.sort((a,b)=>String(a.observed_at).localeCompare(String(b.observed_at)));
+ await storage.set({[WB_INDEX]:index});
+ return index;
+}
+
+function wbMatchesFocus(entry,path,mallId){
+ const matchesPath=Array.isArray(path)?path.includes(entry.path):!path||entry.path===path;
+ return matchesPath&&(mallId==null||entry.mall_id===String(mallId));
+}
+
+async function wbOutboxSummary(index,path,mallId){
+ const status=(await chrome.storage.local.get(WB_STATUS))[WB_STATUS]||{};
+ const focus=index.filter(entry=>wbMatchesFocus(entry,path,mallId));
+ return {
+  ...status,url:WORKBENCH_CONFIG.ui,pending:index.length,totalPending:index.length,
+  focusPending:focus.length,focusError:focus.find(entry=>entry.error)?.error||''
+ };
+}
+
+async function wbPendingSummary({path,mallId}={}){
+ return wbSerial(async()=>wbOutboxSummary(await wbOutboxIndex(),path,mallId));
+}
+
+async function wbStatus(){
+ return wbPendingSummary();
+}
+
 async function wbEnqueue(message){
  if(message.method!=='POST'||!WB_PATHS.has(message.path))return false;
- const identity=await wbBrowserIdentity();
- const body={...wbClean(message.body),collector_browser:identity.browser,collector_client_id:identity.client_id};
- if(!body||!body.mall_id)throw Error('本地同步缺少店铺 ID');
- const canonical=JSON.stringify({path:message.path,body});
- if(new TextEncoder().encode(canonical).length>15000000)throw Error('单批数据超过 15MB，本地未缓存；请缩小采集范围后重试');
- const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical)))).map(b=>b.toString(16).padStart(2,'0')).join('');
- await wbSerial(async()=>{
-  const all=await chrome.storage.local.get(null),key=WB_PREFIX+hash;
-  if(!all[key]&&Object.keys(all).filter(k=>k.startsWith(WB_PREFIX)).length>=300)throw Error('本地待同步队列已达 300 批，请先启动工作台并点击补传');
-  if(!all[key])await chrome.storage.local.set({[key]:{id:hash,path:message.path,body,observed_at:new Date().toISOString(),source:'temu-collector-'+chrome.runtime.getManifest().version}});
+ return wbSerial(async()=>{
+  const identity=await wbBrowserIdentity();
+  const body={...wbClean(message.body),collector_browser:identity.browser,collector_client_id:identity.client_id};
+  if(!body.mall_id)throw Error('本地同步缺少店铺 ID');
+  const canonical=new TextEncoder().encode(JSON.stringify({path:message.path,body}));
+  if(canonical.length>15000000)throw Error('单批数据超过 15MB，本地未缓存；请缩小采集范围后重试');
+  const digest=await crypto.subtle.digest('SHA-256',canonical);
+  const id=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  const key=WB_PREFIX+id;
+  const index=await wbOutboxIndex();
+  if(index.some(entry=>entry.key===key))return true;
+  if(index.length>=300)throw Error('本地待同步队列已达 300 批，请先启动工作台并点击补传');
+  const payload={id,path:message.path,body,observed_at:new Date().toISOString(),source:'temu-collector-'+chrome.runtime.getManifest().version};
+  const entry=wbEntry(key,payload,canonical.length);
+  await chrome.storage.local.set({[key]:payload,[WB_INDEX]:[...index,entry]});
+  return true;
  });
- return true;
 }
-async function wbFlush(){
- if(wbFlushLock){
-  const result=await wbFlushLock;
-  if(result.pending)return result;
-  // The current flush may have taken its last snapshot before this enqueue.
-  if((await wbStatus()).pending)return wbFlush();
-  return result;
+
+async function wbSupportsGzip(){
+ if(typeof CompressionStream!=='function')return false;
+ if(!wbGzipProbe||wbGzipProbe.until<=Date.now()){
+  const result=wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/health',{signal:AbortSignal.timeout(3000)})
+   .then(async response=>response.ok&&(await response.json()).request_gzip===true)
+   .catch(()=>false);
+  wbGzipProbe={result,until:Date.now()+300000};
  }
- wbFlushLock=(async()=>{
-  while(true){
-   const all=await chrome.storage.local.get(null);
-   const pending=Object.entries(all).filter(([key])=>key.startsWith(WB_PREFIX)).sort((a,b)=>a[1].observed_at.localeCompare(b[1].observed_at));
-   if(!pending.length)return {pending:0,...(all['workbench.status.v1']||{}),url:WORKBENCH_CONFIG.ui};
-   for(const [key,payload] of pending){
-    try{
-     const r=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/collector',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
-     const receipt=await r.json();if(!r.ok)throw Error(receipt.error||'本地写入失败');
-     if(receipt.id!==payload.id)throw Error('本地回执不匹配，已保留待传数据');
-     await wbSerial(()=>chrome.storage.local.remove(key));
-     await chrome.storage.local.set({'workbench.status.v1':{last_success:new Date().toISOString(),last_error:'',last_receipt:receipt}});
-    }catch(error){
-     const previous=(await chrome.storage.local.get('workbench.status.v1'))['workbench.status.v1']||{};
-     await chrome.storage.local.set({'workbench.status.v1':{...previous,last_error:'本地同步未完成，数据保留待补传：'+String(error.message||error),failed_at:new Date().toISOString()}});
-     return wbStatus();
-    }
+ return wbGzipProbe.result;
+}
+
+async function wbCompressBatch(json,bytes){
+ if(bytes<1024||!await wbSupportsGzip())return null;
+ try{
+  const stream=new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'));
+  const zipped=await new Response(stream).arrayBuffer();
+  return zipped.byteLength<bytes?zipped:null;
+ }catch{return null}
+}
+
+function wbRetryUpload(error){
+ if(error.status)return [408,429,500,502,503,504].includes(error.status);
+ return /TimeoutError|AbortError/.test(error.name)||/timed?\s*out|network|failed to fetch|fetch failed|load failed|abort|本机工作台连接失败/i.test(error.message);
+}
+
+async function wbUploadBatch(payload){
+ const json=JSON.stringify(payload);
+ const bytes=new TextEncoder().encode(json).length;
+ let gzip=await wbCompressBatch(json,bytes);
+ const post=()=>wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/collector',{
+  method:'POST',headers:{'Content-Type':'application/json',...(gzip?{'Content-Encoding':'gzip'}:{})},
+  body:gzip||json,signal:AbortSignal.timeout(bytes>=500*1024?60000:20000)
+ });
+ for(let attempt=0;;attempt++){
+  try{
+   let response=await post();
+   if(gzip&&[400,415].includes(response.status)){
+    // An older service may have replaced the one probed during this session.
+    wbGzipProbe={result:false,until:Date.now()+300000};
+    gzip=null;
+    response=await post();
    }
+   if(!response.ok){
+    const detail=await response.json().catch(()=>null);
+    throw Object.assign(Error(detail?.error||'本地写入失败 HTTP '+response.status),{status:response.status});
+   }
+   const receipt=await response.json();
+   if(receipt.id!==payload.id)throw Error('本地回执不匹配，已保留待传数据');
+   return receipt;
+  }catch(error){
+   if(attempt>=2||!wbRetryUpload(error))throw error;
+   if(!error.status)gzip=null;
+   await new Promise(resolve=>setTimeout(resolve,250*3**attempt));
   }
- })().finally(()=>{wbFlushLock=null});
- return wbFlushLock;
+ }
+}
+
+async function wbSaveUpload(entry,receipt,error){
+ return wbSerial(async()=>{
+  const storage=chrome.storage.local;
+  const index=await wbOutboxIndex();
+  const stamp=new Date().toISOString();
+  if(!receipt){
+   const previous=(await storage.get(WB_STATUS))[WB_STATUS]||{};
+   const message='本地同步未完成，数据保留待补传：'+String(error?.message||error||'缺少回执').slice(0,240);
+   const failed=index.map(item=>item.key===entry.key?{...entry,error:message}:item);
+   await storage.set({[WB_INDEX]:failed,[WB_STATUS]:{...previous,last_error:message,failed_at:stamp}});
+   return;
+  }
+  const rest=index.filter(item=>item.key!==entry.key);
+  const last_error=rest.find(item=>item.error)?.error||'';
+  const status={last_success:stamp,last_receipt:receipt,last_error};
+  // First replace the payload and index together. A worker shutdown can then
+  // leave at most a null tombstone, never an unindexed, unsent payload.
+  await storage.set({[entry.key]:null,[WB_INDEX]:rest,[WB_STATUS]:status});
+  await storage.remove(entry.key).catch(()=>{});
+ });
+}
+
+function wbLane(entry){
+ return JSON.stringify([entry.path,entry.mall_id]);
+}
+
+async function wbDrainLane(lane){
+ while(true){
+  if(wbUploadSlots>0)wbUploadSlots--;
+  else await new Promise(resolve=>wbWaitingUploads.push(resolve));
+  try{
+   const entry=await wbSerial(async()=>(await wbOutboxIndex()).find(item=>wbLane(item)===lane));
+   if(!entry)return true;
+   let receipt;
+   try{
+    const payload=(await chrome.storage.local.get(entry.key))[entry.key];
+    if(!payload?.id||WB_PREFIX+payload.id!==entry.key||payload.path!==entry.path||
+       String(payload.body?.mall_id||'')!==entry.mall_id){
+     throw Error('本地待补传批次缺失或与索引不符');
+    }
+    receipt=await wbUploadBatch(payload);
+   }catch(error){
+    await wbSaveUpload(entry,null,error);
+    return false;
+   }
+   await wbSaveUpload(entry,receipt);
+  }finally{
+   if(wbWaitingUploads.length)wbWaitingUploads.shift()();
+   else wbUploadSlots++;
+  }
+ }
+}
+
+async function wbFlush({focusPath,focusMall}={}){
+ // Manual/alarm retries cover every lane. A collector waits only for its own
+ // shop and paths, sharing in-flight requests with any concurrent retry.
+ const blocked=new Set();
+ while(true){
+  const index=await wbSerial(wbOutboxIndex);
+  const lanes=new Set(index.filter(item=>wbMatchesFocus(item,focusPath,focusMall)).map(wbLane));
+  for(const lane of blocked)lanes.delete(lane);
+  if(!lanes.size)return wbOutboxSummary(index,focusPath,focusMall);
+  await Promise.all([...lanes].map(async lane=>{
+   if(!wbLaneTasks.has(lane)){
+    wbLaneTasks.set(lane,wbDrainLane(lane).finally(()=>wbLaneTasks.delete(lane)));
+   }
+   if(!await wbLaneTasks.get(lane))blocked.add(lane);
+  }));
+ }
 }
 async function wbMirror(message){
- try{if(await wbEnqueue(message))await wbFlush()}
+ try{if(await wbEnqueue(message))await wbFlush({focusPath:message.path,focusMall:message.body.mall_id})}
  catch(error){
   const previous=(await chrome.storage.local.get('workbench.status.v1'))['workbench.status.v1']||{};
   await chrome.storage.local.set({'workbench.status.v1':{...previous,last_error:'本批本地同步失败，请重新采集：'+String(error.message||error)}});
@@ -199,8 +354,8 @@ async function wbLocalDatabaseApi(message){
  if(WB_PATHS.has(route)){
   const localMessage={method:'POST',path:route,body};
   if(!await wbEnqueue(localMessage))throw Error('本地采集结果格式无效');
-  const status=await wbFlush();
-  data={...wbUploadResult(route,body),pending_local_batches:Number(status.pending||0)};
+  const status=await wbFlush({focusPath:route,focusMall:body.mall_id});
+  data={...wbUploadResult(route,body),pending_local_batches:status.focusPending};
   if(route==='/api/client/orders/upload'&&body.mall_id&&body.start_date&&body.end_date){
    await wbUpdateOrderState(body);
    await chrome.storage.local.set({[`workbench.local.orderCoverage.${body.mall_id}`]:{start_date:body.start_date,end_date:body.end_date,updated_at:new Date().toISOString()}});

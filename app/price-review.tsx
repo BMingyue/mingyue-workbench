@@ -1,4 +1,5 @@
 'use client';
+import {Fold} from './task-controls';
 
 import {batchSearchHint, batchSearchPlaceholder, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery} from './batch-search';
 import {useEffect, useState} from 'react';
@@ -210,7 +211,7 @@ function PriceReviewScope({preferredMall}:{preferredMall:string}) {
       <div className="sectionhead">
         <div>
           <h2>核价记录</h2>
-          <p>{recordsOpen ? '支持按档位、类目与跟进状态筛选，并批量复制 SPU / SKC / SKU 或导出 CSV。' : '默认收起，需要核对历史核价明细、复制编号或导出 CSV 时点击右侧展开。'}</p>
+          <p>按档位、类目和跟进状态核对，支持批量复制编号、导出 CSV。</p>
         </div>
         <div className="buttons">
           <span className="tag">{loading && !scoped ? '读取中' : results.length + ' 款'}</span>
@@ -285,15 +286,14 @@ function PriceReviewScope({preferredMall}:{preferredMall:string}) {
       </>}
     </section>
 
-    <section className="panel">
-      <h2>核价策略速查</h2>
+    <Fold panel title="核价策略速查" hint="接受、还价与放弃规则">
       <ul>
         <li>自动按类目选择预设。本店同名覆盖优先。全规格统一价需要类目、标题或货号命中。</li>
         <li>平台价达到活动价格时接受，归入可报名活动档。达到裸跑价格但低于活动价格时接受，归入仅裸跑档。</li>
         <li>平台价低于裸跑价格时，第 1 轮参考原申报价减 ¥5.00，第 2 轮参考活动价格加 ¥1.00，第 3 轮参考裸跑价格加 ¥1.00。改价达到 4 次时放弃调整报价。</li>
         <li>自动还价须达到裸跑价格、高于平台价且低于原申报价。未填写活动价格的旧规则继续按活动折扣计算。</li>
       </ul>
-    </section>
+    </Fold>
   </>;
 }
 
@@ -534,9 +534,19 @@ function PresetEditor({mall,preferredMall,data,busyMall,onSwitchMall,onSave}:{
 
   return <section className="panel">
     <div className="sectionhead">
-      <div><h2>核价价格预设管理</h2><p>全店通用模板可在任意店铺使用，同名时优先使用本店覆盖。</p></div>
-      {mall && <span className="tag">当前预设 {data.active_preset || '未设置'}</span>}
+      <div><h2>核价价格预设管理</h2>
+        {preferredMall && <p>{data.shops.find(shop => shop.mall_id === mall)?.name || mall}</p>}
+      </div>
+      <div className="buttons">
+          {!preferredMall && <label className="field"><span>店铺</span><select aria-label="店铺" value={mall} disabled={busy || busyMall}
+            onChange={event => onSwitchMall(event.target.value)}>
+            <option value="">全部店铺</option>{data.shops.map(shop => <option key={shop.mall_id} value={shop.mall_id}>{shop.name}</option>)}
+          </select></label>}
+        <span className="tag">{mall ? '当前预设 ' + (data.active_preset || '未设置') : '全部店铺 · 通用模板'}</span>
+      </div>
     </div>
+    <Fold title="编辑价格预设" hint={busy ? '正在处理…' : '模板、规格价格与附加活动档'}>
+    <p className="panelnote">全店通用模板可在任意店铺使用，同名时优先使用本店覆盖。</p>
     <form onSubmit={save}>
       <fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}>
         <div className="buttons">
@@ -547,10 +557,6 @@ function PresetEditor({mall,preferredMall,data,busyMall,onSwitchMall,onSave}:{
           </Button>}
         </div>
         <div className="formgrid" style={{gridTemplateColumns:'repeat(auto-fit, minmax(220px, 1fr))'}}>
-          {!preferredMall && <label className="field"><span>店铺</span><select aria-label="店铺" value={mall} disabled={busy || busyMall}
-            onChange={event => onSwitchMall(event.target.value)}>
-            <option value="">全部店铺</option>{data.shops.map(shop => <option key={shop.mall_id} value={shop.mall_id}>{shop.name}</option>)}
-          </select></label>}
           <label className="field"><span>载入已有预设</span><select aria-label="载入已有预设" value={source ? optionKey(source) : ''}
             onChange={event => load(presets.find(preset => optionKey(preset) === event.target.value))}>
             <option value="">新建预设</option>{presets.map(preset => <option key={optionKey(preset)} value={optionKey(preset)}>
@@ -638,8 +644,9 @@ function PresetEditor({mall,preferredMall,data,busyMall,onSwitchMall,onSave}:{
           <Button type="submit">{busy ? '正在处理…' : '保存并生效'}</Button>
           {removable && <Button type="button" variant="outline" onClick={remove}>{removeLabel}</Button>}
         </div>
-        {result.text && <p className={'banner ' + (result.success ? 'success' : 'danger')} role={result.success ? 'status' : 'alert'}>{result.text}</p>}
       </fieldset>
     </form>
+    </Fold>
+    {result.text && <p className={'banner ' + (result.success ? 'success' : 'danger')} role={result.success ? 'status' : 'alert'}>{result.text}</p>}
   </section>;
 }

@@ -1,0 +1,346 @@
+/* The landscape stays in the heading. Tables and figures use the theme's paper colours. */
+.shell {
+  --frame-edge: 36px;
+  --frame-line: color-mix(in srgb, var(--celadon) 20%, var(--moon-porcelain));
+  --frame-shadow: 0 3px 12px -8px rgb(24 55 54 / 22%);
+}
+
+@media (min-width: 851px) {
+  .shell.sidebar-collapsed .sidebar { visibility: hidden; }
+}
+.shell .brand strong { white-space: nowrap; }
+.shell .brandmark.cinnabar-seal {
+  border-radius: 7px 5px 8px 5px !important;
+  transform: rotate(-3deg);
+}
+
+.rail-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 1px 24px;
+  padding: 9px 12px;
+  border: 1px solid var(--frame-line);
+  border-radius: 7px;
+  color: var(--ink-secondary);
+  background: var(--moon-porcelain);
+  font-size: 13px;
+}
+
+.rail-search kbd {
+  margin-left: auto;
+  padding: 1px 5px;
+  font: 11px/1.5 var(--font-sans);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.rail-search:hover { border-color: var(--celadon); color: var(--celadon-deep); }
+.shell .sidebar .navcaption {
+  font-weight: 500;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.shell .sidebar .tool-caption {
+  border-top: 1px solid var(--moon-hairline);
+  margin-top: 17px;
+  padding-top: 16px;
+}
+.shell .section-navigation button,
+.shell .tool-navigation button {
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: 7px;
+  min-height: 44px;
+  font-size: 14px;
+}
+.shell .section-navigation strong { font-size: 16px; font-weight: 600; letter-spacing: .12em; }
+.shell .section-navigation svg { margin: 0; }
+.shell .tool-navigation svg { flex-shrink: 0; color: var(--celadon); }
+.shell .sidebar-badge-dot { background: #ae3d34; box-shadow: none; }
+.shell .nav-glide-pill {
+  border-radius: 7px;
+  box-shadow: var(--frame-shadow);
+  background:
+    url('/assets/mingyue/ornament-mist-hills.png') right -64px bottom -8px / 200px auto no-repeat,
+    linear-gradient(110deg, var(--night-sky-start), var(--night-sky-end));
+}
+.shell .tool-glide-pill {
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--celadon) 12%, var(--moon-sidebar));
+  box-shadow: inset 3px 0 var(--celadon);
+}
+.shell .sidebottom {
+  box-shadow: none;
+  border-radius: 7px;
+}
+.shell .sidebottom-studio { border-radius: 5px; }
+.shell main.is-studio-page { --frame-edge: 18px; }
+
+.shell main > .workbench-masthead {
+  position: relative;
+  isolation: isolate;
+  margin: 0 calc(-1 * var(--frame-edge));
+  padding: 18px var(--frame-edge);
+  min-height: 100px;
+  align-items: center;
+  pointer-events: none;
+}
+.workbench-masthead .header-left { pointer-events: auto; gap: 18px; }
+.workbench-masthead .header-left h1 {
+  font-size: clamp(24px, 2.1vw, 34px);
+  margin: 0;
+  line-height: 1.25;
+  letter-spacing: .09em !important;
+}
+.workbench-masthead .sidebar-toggle-btn { border-radius: 6px; }
+.masthead-date {
+  display: flex;
+  align-items: center;
+  margin-top: 6px;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  letter-spacing: .06em;
+}
+.masthead-landscape {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: -1;
+  opacity: var(--mingyue-ornament-opacity);
+}
+.masthead-landscape::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: url('/assets/mingyue/bg-snow-landscape.webp') center 69% / 100% 380% no-repeat;
+  filter: var(--snow-landscape-filter);
+  mask-image: linear-gradient(90deg, transparent 12%, #000 65%, #000 78%, transparent 96%);
+}
+.masthead-landscape::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    url('/assets/mingyue/scenery-crane.webp') 57% 25% / 69px auto no-repeat,
+    url('/assets/mingyue/scenery-crane.webp') 51% 48% / 42px auto no-repeat;
+  opacity: .9;
+}
+.shell main.is-studio-page > .workbench-masthead { min-height: 52px; padding-block: 8px; }
+.shell main.is-studio-page .masthead-landscape { display: none; }
+.shell main.is-studio-page .header-left h1 { font-size: 21px; }
+
+.shell main .workspace-context-card {
+  margin: 0 0 12px;
+  padding: 9px 2px 13px;
+}
+.shell main .workspace-context-card::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 -5px;
+  height: 12px;
+  background: var(--moon-gold);
+  mask: url('/assets/mingyue/ruyi-knot.svg') center / 98px 12px no-repeat;
+  pointer-events: none;
+}
+.shell main .workspace-context-card::after {
+  background: linear-gradient(90deg, var(--moon-hairline), var(--moon-gold) calc(50% - 46px),
+    transparent calc(50% - 46px), transparent calc(50% + 46px),
+    var(--moon-gold) calc(50% + 46px), var(--moon-hairline));
+}
+.shell .workspace-store-title .tag,
+.shell .workspace-store-title .store-heartbeat-badge {
+  padding-inline: 2px;
+  border: 0 !important;
+  background: transparent !important;
+}
+.shell .workspace-store-actions > [data-slot='button'][class*='border'] {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--celadon-deep) !important;
+}
+.shell .workspace-store-actions > [data-slot='button'][class*='border']:hover {
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.shell .workspace-store-actions { gap: 9px; }
+.shell .store-monogram {
+  border-radius: 5px 3px 6px 3px;
+  border: 1px solid currentColor !important;
+  outline: 1px solid currentColor;
+  outline-offset: -4px;
+  transform: rotate(-4deg);
+  background: transparent !important;
+  color: var(--cinnabar) !important;
+  font: 700 15px/1 var(--font-display);
+}
+.shell .workspace-store-title strong { font-size: 15px; overflow-wrap: anywhere; }
+.shell .workspace-store-title > .tag { order: 1; font-size: 11px; }
+.shell .workspace-store-title > .store-heartbeat-badge { order: 2; }
+.shell .workspace-store-title > :is(.shop-return, .store-view-label) { order: 3; }
+.shell [data-slot='button'] { border-radius: 6px; }
+.shell [data-slot='button'][class*='bg-primary'] { box-shadow: var(--frame-shadow) !important; }
+.shell :is(button, a, summary):focus-visible,
+.guide-scopes button:focus-visible {
+  outline: 2px solid var(--celadon);
+  outline-offset: 2px;
+}
+.shell .view-stage > .panel:not(.patrol-list),
+.shell .view-stage > .temu-traffic {
+  padding: 14px 2px !important;
+}
+
+.shell .product-page {
+  padding: 0 2px 8px;
+}
+.shell .product-page > .panel.product-status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 0 !important;
+  margin: 0 !important;
+}
+.shell .product-page .product-status-head > .sectionhead {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.shell .product-page .product-status-head .filterbar { margin: 0; }
+.shell .product-page .product-status-list.panel { padding-top: 12px !important; }
+.product-page .product-list-actions select {
+  width: auto;
+  max-width: min(240px, 100%);
+}
+.product-page .site-join-filter .site-join-chip { font-size: 13px; padding-inline: 9px; }
+.product-filter-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.product-filter-switch button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--celadon-deep);
+  background: transparent;
+  border: none;
+  padding: 6px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.product-filter-switch [aria-expanded='true'] svg:last-child { transform: rotate(180deg); }
+.product-filter-switch button:hover { text-decoration: underline; }
+.product-filter-switch button:disabled { opacity: .6; }
+.product-filter-switch button:not(:first-child) {
+  border-radius: 4px;
+  background: var(--celadon-soft);
+  padding: 4px 8px;
+}
+
+.guide-scopes {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-block: 12px;
+}
+.guide-scopes button {
+  background: transparent;
+  border: 1px solid var(--moon-hairline);
+  border-radius: 5px;
+  padding: 5px 10px;
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+.guide-scopes button:hover { border-color: var(--celadon); }
+.guide-scopes button[aria-pressed='true'] {
+  color: #fbf8ef;
+  background: var(--night-sky-end);
+}
+.rabbit-guide-dialog:has(.guide-scopes button:not(:first-child)[aria-pressed='true']) [cmdk-list-sizer] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 1150px) {
+  .shell { --frame-edge: 22px; }
+  .shell .sidebar nav button { padding-inline: 12px; gap: 10px; }
+}
+@media (max-height: 780px) and (min-width: 851px) {
+  .shell .sidebar { padding-block: 14px; }
+  .shell .sidebar .brand { margin-bottom: 10px !important; padding-bottom: 10px !important; }
+  .shell .sidebar .tool-caption { margin-top: 9px; padding-top: 9px; }
+  .rail-search { margin-bottom: 12px; }
+  .shell .sidebar nav button { min-height: 37px; padding-block: 6px; }
+  .shell .sidebar-ornament-stage { --lamp-width: 76px; }
+}
+@media (max-width: 850px) {
+  .shell main, .shell main.is-studio-page { --frame-edge: 16px; }
+  .shell .sidebar {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+    padding: 10px 14px;
+    gap: 7px;
+  }
+  .shell .sidebar .brand {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    gap: 8px;
+  }
+  .shell .brand::after { content: none; }
+  .shell .sidebar .brand strong { font-size: 17px !important; }
+  .shell .brand .brandmark.cinnabar-seal { width: 31px !important; height: 31px !important; }
+  .rail-search { grid-area: 1 / 2; padding: 8px; margin: 0; }
+  .rail-search :is(kbd,span) { display: none; }
+  .shell .product-page { padding-inline: 8px; }
+  .shell .sidebar-ornament { grid-area: 1 / 3; margin: 0; padding: 0; }
+  .shell .sidebar :is(.section-navigation, .tool-navigation) {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3,minmax(0,1fr));
+    gap: 4px;
+    margin: 0;
+    overflow: visible;
+  }
+  .shell .sidebar nav button {
+    min-height: 36px;
+    justify-content: center;
+    padding: 5px 2px;
+    gap: 5px;
+    white-space: normal;
+    text-align: center;
+    font-size: 13px;
+  }
+  .shell .sidebar-badge-dot { margin: 0; }
+  .shell :is(.nav-glide-pill,.tool-glide-pill) { display: none; }
+  .shell .sidebar .section-navigation button.active { background: var(--night-sky-end) !important; }
+  .shell .sidebar .tool-navigation button.active { background: var(--celadon-soft) !important; }
+  .shell main > .workbench-masthead { min-height: 78px; padding-block: 12px; }
+  .masthead-landscape::after { display: none; }
+  .shell .masthead-date { font-size: 11px; gap: 4px; }
+  .shell main .workspace-context-card { padding: 8px 0 12px; }
+  .shell .workspace-store-title { gap: 6px; }
+  .shell .workspace-store-actions { flex-wrap: wrap; }
+  .shell .view-stage > .panel:not(.patrol-list),
+  .shell .view-stage > .temu-traffic { padding: 12px 0 !important; }
+}
+@media (max-width: 420px) {
+  .rabbit-guide-dialog .rabbit-guide-heading h2 { font-size: 16px; text-wrap: balance; }
+  .rabbit-guide-dialog .rabbit-guide-heading { gap: 7px; }
+  .rabbit-guide-dialog [cmdk-list] { max-height: min(55dvh, 480px); }
+  .guide-scopes button { padding-inline: 7px; }
+  .shell .sidebar .rabbit-stage-caption { display: none; }
+  .shell .sidebar-ornament-stage { grid-template-columns: 34px; }
+  .shell .workspace-store-title .tag { padding-inline: 5px; }
+  .shell .workspace-store-title .store-heartbeat-badge { padding-inline: 5px; }
+  .shell .workspace-store-actions { gap: 6px; }
+}

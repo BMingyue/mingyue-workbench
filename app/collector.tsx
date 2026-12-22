@@ -1,11 +1,11 @@
 'use client';
+import {Fold} from './task-controls';
 import {useCollectorPoll} from './use-collector-poll';
 import { useState, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import {beijingTime} from './order-deadlines';
 import SyncAudit from './sync-audit';
 import FlowDetail from './flow-detail';
-import SilentCollectorBar from './silent-collector-bar';
 import {BatchSelectionTools,useBatchSelection} from './batch-selection';
 import { useWorkbenchMode } from './workbench-mode';
 import CollectorProgress, {useCollectorControl} from './collector-progress';
@@ -184,47 +184,10 @@ export default function Collector({
   const taskSummary = control?.task_summary || control?.summary || {};
   return (
     <>
-      {professional && <div className="banner">
-        <span>
-          <strong>已切换至正确源码：Temu 数据采集助手</strong>
-          <br />
-          扩展只采集发起任务的浏览器当前登录店铺，并把「订单＋流量」「商品＋活动」或「广告」结果保存到本机。尚未收到回执时不显示已连接。
-        </span>
+      {professional && data?.diagnostic?.status === 'rejected' && <div role="alert" className="banner danger">
+        {data.diagnostic.message} 本批未入库，请核对后补传。
       </div>}
-      {professional && <section className="panel">
-        <div className="sectionhead">
-          <h2>连接检查</h2>
-          <span className="tag green">本地页面已打开</span>
-        </div>
-        <div className="statusrow">
-          <span>本地数据服务</span>
-          <span className={'tag ' + (data ? 'green' : 'amber')}>
-            {data ? '可读取' : '等待连接'}
-          </span>
-        </div>
-        <div className="statusrow">
-          <span>最近一次已鉴权同步请求</span>
-          <span
-            className={
-              'tag ' +
-              (data?.diagnostic?.status === 'accepted' ? 'green' : 'amber')
-            }
-          >
-            {data?.diagnostic
-              ? new Date(data.diagnostic.at).toLocaleString('zh-CN')
-              : '尚未收到'}
-          </span>
-        </div>
-        <p className="panelnote">
-          {data?.diagnostic?.message ||
-            '请检查扩展底部是否有本地工作台按钮。有待传数据就补传，没有按钮说明当前加载的版本尚未包含本地同步。'}
-          {data?.diagnostic?.status === 'rejected'
-            ? '。本批未入库，请按提示修正后补传。'
-            : ''}
-        </p>
-      </section>}
       {error && <div className="banner danger">{error}</div>}
-      <SilentCollectorBar mallId={shop || preferredMall} compact />
       <section className="panel collector-tasks">
         <div className="sectionhead">
           <div>
@@ -267,7 +230,7 @@ export default function Collector({
         {!professional && !!recentRuns.filter(task=>task.status==='failed').length && <details className="task-history"><summary>查看最近失败的采集任务</summary>
           {recentRuns.filter(task=>task.status==='failed').map(task=><p key={task.id}><strong>{task.store_name || task.mall_id || '采集任务'} · {taskMode[task.taskMode] || task.taskMode || '采集任务'}</strong><br/>{task.message || '采集未完成，请检查商家后台后重试。'}</p>)}
         </details>}
-        {professional && !!recentRuns.length && <details className="task-history" open><summary>最近采集任务：成功、失败与执行记录</summary>
+        {professional && !!recentRuns.length && <details className="task-history"><summary>最近采集任务：成功、失败与执行记录</summary>
           <div className="tablewrap"><table><thead><tr><th>开始时间</th><th>浏览器 / 店铺</th><th>任务</th><th>状态</th><th>进度</th><th>结果说明</th></tr></thead><tbody>
             {recentRuns.map((task) => <tr key={task.id}><td>{task.startedAt ? new Date(task.startedAt).toLocaleString('zh-CN') : new Date(task.created_at).toLocaleString('zh-CN')}</td><td>{task.browser || '—'}<small>{task.store_name || task.mall_id || '—'}</small></td><td>{taskMode[task.taskMode] || task.taskMode || '—'}</td><td><span className={'tag ' + (task.status === 'failed' ? 'red' : ['done','finished'].includes(task.status) ? 'green' : 'amber')}>{taskStatus[task.status] || task.status}</span></td><td>{Number(task.progress || 0).toFixed(0)}%</td><td>{task.message || task.phase || '—'}</td></tr>)}
           </tbody></table></div>
@@ -279,6 +242,34 @@ export default function Collector({
         </details>}
       </section>
       {professional && <>
+      <Fold panel title="连接检查" hint={data ? (data.diagnostic?.message || '本地数据服务已连接') : '等待本地数据服务'}>
+        <div className="statusrow">
+          <span>本地数据服务</span>
+          <span className={'tag ' + (data ? 'green' : 'amber')}>
+            {data ? '可读取' : '等待连接'}
+          </span>
+        </div>
+        <div className="statusrow">
+          <span>最近一次已鉴权同步请求</span>
+          <span
+            className={
+              'tag ' +
+              (data?.diagnostic?.status === 'accepted' ? 'green' : 'amber')
+            }
+          >
+            {data?.diagnostic
+              ? new Date(data.diagnostic.at).toLocaleString('zh-CN')
+              : '尚未收到'}
+          </span>
+        </div>
+        <p className="panelnote">
+          {data?.diagnostic?.message ||
+            '请检查扩展底部是否有本地工作台按钮。有待传数据就补传，没有按钮说明当前加载的版本尚未包含本地同步。'}
+          {data?.diagnostic?.status === 'rejected'
+            ? '。本批未入库，请按提示修正后补传。'
+            : ''}
+        </p>
+      </Fold>
       <div className="filterbar">
         <select
           aria-label="选择扩展店铺"
@@ -304,11 +295,13 @@ export default function Collector({
           刷新接收结果
         </Button>
       </div>
+      <Fold panel title="同步核对与流量明细" hint="按所选店铺查看">
       <SyncAudit items={audit} />
       <FlowDetail
         records={data?.records?.flow || []}
         shops={data?.shops || []}
       />
+      </Fold>
       <div className="stats">
         {Object.entries(labels).map(([key, label]) => (
           <button
@@ -316,7 +309,7 @@ export default function Collector({
             style={{
               textAlign: 'left',
               cursor: 'pointer',
-              borderColor: kind === key ? '#4662d6' : undefined,
+              borderColor: kind === key ? 'var(--celadon)' : undefined,
             }}
             onClick={() => setKind(key)}
             key={key}
@@ -457,10 +450,7 @@ export default function Collector({
           ID 展示。未出现在新批次中的旧记录保留，不能据此认定仍在售。
         </p>
       </section>
-      <section className="panel">
-        <div className="sectionhead">
-          <h2>本地同步回执</h2>
-        </div>
+      <Fold panel title="本地同步回执" hint={`${receipts.length} 条`}>
         {receipts.length ? (
           <div className="tablewrap">
             <table>
@@ -503,12 +493,7 @@ export default function Collector({
             当前范围尚未收到回执。历史页面快照与此次扩展同步分别保存。
           </p>
         )}
-      </section>
-      <div className="banner">
-        <span>
-          采集器已改为完全本地模式：不按手机号匹配账号，不连接外部看板。Chrome 与 Edge 分别记录自己的浏览器实例和当前店铺，切换店铺时会停止当前任务，避免数据串店。
-        </span>
-      </div>
+      </Fold>
       </>}
     </>
   );

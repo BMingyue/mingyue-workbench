@@ -9,8 +9,12 @@
    ===================================================================== */
 
 @import './product-tracking.css';
+@import './order-share.css';
 @import './tracking-charts.css';
 @import './patrol-inventory.css';
+@import './workbench-frame.css';
+@import './patrol-overview.css';
+@import './workbench-tasks.css';
 
 :root {
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
@@ -48,11 +52,11 @@
   --moon-dialog-shade: rgb(15 24 31 / 56%);
 
   /* ── 默认预设：青岚护眼（柔光哑面月青宣纸，彻底告别刺眼惨白）── */
-  --moon-paper: #e6e9e2;          /* 低眩光柔雾青宣底色 */
-  --moon-paper-end: #dfe4dc;
-  --moon-porcelain: #f1f3ed;      /* 哑光素瓷卡面（不刺眼） */
-  --moon-porcelain-soft: #eaede7; /* 次级子卡片底色 */
-  --moon-sidebar: #eaeee7;
+  --moon-paper: #eff1eb;          /* 低眩光柔雾青宣底色 */
+  --moon-paper-end: #e8eee8;
+  --moon-porcelain: #faf9f2;      /* 哑光素瓷卡面（不刺眼） */
+  --moon-porcelain-soft: #f0f3ec; /* 次级子卡片底色 */
+  --moon-sidebar: #f6f6ef;
   --moon-fiber-horizontal: 0.016;
   --moon-fiber-vertical: 0.009;
   --moon-sheet-soft: var(--moon-porcelain-soft);
@@ -70,10 +74,10 @@
   --ink-deep: #1e2d39;            /* 柔和松烟玄墨主字 */
   --ink-secondary: #4a5b68;       /* 青灰次字 */
   --ink-muted: #556775;           /* 淡墨辅助字 */
-  --night-sky-start: #1c3144;     /* 皓月夜空黛蓝（起） */
-  --night-sky-end: #2b465e;       /* 皓月夜空黛蓝（止） */
-  --celadon: #396978;             /* 汝窑天青主强调色 */
-  --celadon-deep: #254d5a;
+  --night-sky-start: #183d40;     /* 皓月夜空黛蓝（起） */
+  --night-sky-end: #285657;       /* 皓月夜空黛蓝（止） */
+  --celadon: #316961;             /* 汝窑天青主强调色 */
+  --celadon-deep: #23534e;
   --celadon-soft: #e0ecec;
   --moon-gold: #c1a164;           /* 皓月鎏金 */
   --moon-gold-soft: #f0e8d4;
@@ -256,6 +260,7 @@
 }
 
 .ambient-orb {
+  opacity: .45;
   width: 420px !important;
   height: 420px !important;
   top: -120px !important;
@@ -283,9 +288,9 @@
 
 .scenery-branch-sway {
   position: absolute;
-  top: -10px;
-  right: -14px;
-  width: min(355px, 35vw);
+  top: -12px;
+  right: 0;
+  width: min(142px, 29vw);
   transform-origin: 94% 10%;
   animation: moonBranchSway 21s ease-in-out infinite;
 }
@@ -293,7 +298,7 @@
 .ambient-ornament-moon {
   display: block;
   width: 100%;
-  opacity: calc(0.70 * var(--mingyue-ornament-opacity));
+  opacity: var(--mingyue-ornament-opacity);
   transform-origin: 94% 10%;
   filter: drop-shadow(0 2px 9px rgba(240, 247, 243, 0.56));
   transition: opacity 0.25s ease;
@@ -470,12 +475,13 @@
   object-fit: cover;
   object-position: center bottom;
   mask-image: linear-gradient(to bottom, transparent 12%, rgba(0, 0, 0, 0.8) 51%, #000 78%);
-  opacity: calc(var(--snow-landscape-opacity) * var(--mingyue-ornament-opacity));
+  opacity: calc(var(--snow-landscape-opacity) * var(--mingyue-ornament-opacity) * .21);
   filter: var(--snow-landscape-filter);
 }
 
 .mingyue-snowfall {
-  opacity: var(--mingyue-ornament-opacity);
+  opacity: calc(.57 * var(--mingyue-ornament-opacity));
+  mask-image: linear-gradient(180deg, black 7%, #0004 24%, #0003 88%, black);
 }
 
 :root[data-mingyue-preset='ink-night'] .ambient-ornament-moon {
@@ -936,10 +942,10 @@
 .sidebottom {
   margin-top: 8px !important;
   padding: 12px 13px !important;
-  background: var(--moon-porcelain) !important;
-  border: 1px solid var(--border) !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--moon-hairline) !important;
   color: var(--ink-secondary) !important;
-  box-shadow: var(--shadow-card);
 }
 
 .sidebottom-status {
@@ -1009,7 +1015,7 @@ h2 {
   content: none !important;
 }
 
-.panel:not(.patrol-overview):not(.patrol-list):not(.patrol-footer-panel) {
+.panel:not(.patrol-overview, .patrol-list, .patrol-footer-panel, .order-deadlines) {
   padding: 14px 0 22px !important;
   margin-bottom: 10px !important;
 }
@@ -1035,13 +1041,6 @@ h2 {
   padding-bottom: 12px;
   margin-bottom: 16px;
   border-bottom: 1px solid var(--moon-hairline);
-}
-
-@media (min-width: 1200px) {
-  .view-stage > .panel:first-of-type > .sectionhead,
-  .view-stage > div > .panel:first-of-type > .sectionhead {
-    padding-inline-end: min(260px, 20vw);
-  }
 }
 
 .view-stage .panel > .sectionhead h2,
@@ -1191,7 +1190,7 @@ h2 {
   text-shadow: 0 1px 6px color-mix(in srgb, var(--moon-paper) 78%, transparent);
 }
 
-/* 其余内容承载卡：统一哑光实体宣纸素笺（0 毛玻璃、清雅薄边） */
+/* 内容区用横线分栏，弹窗、浮层和输入控件保留实底。 */
 .daily-audit-cards > div,
 .tt-card,
 .tt-chart,
@@ -1204,10 +1203,11 @@ h2 {
 .simple-task-stats > div,
 .simple-task-stats > button,
 .focus-grid > button {
-  background: var(--moon-paper-grain) var(--moon-porcelain) !important;
-  border: 1px solid var(--moon-hairline) !important;
-  border-radius: 6px !important;
-  box-shadow: 0 4px 12px -10px color-mix(in srgb, var(--ink-deep) 35%, transparent) !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-block-start: 1px solid var(--moon-hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
   color: var(--ink-deep) !important;
 }
 
@@ -1282,10 +1282,6 @@ h2 {
 .temu-traffic { padding: 12px 0 22px; min-width: 0; }
 .tt-top { align-items: center; margin-bottom: 10px; padding-bottom: 10px; gap: 8px 20px; }
 .tt-top h2 { margin: 0; white-space: nowrap; }
-
-@media (min-width: 1200px) {
-  .tt-top { padding-inline-end: min(260px, 20vw); }
-}
 
 .tt-status-fold > summary {
   display: flex;
@@ -1403,7 +1399,7 @@ h2 {
   border-radius: 85% 35% 75% 30%;
   background: var(--celadon);
 }
-.tt-card.selected { border-color: var(--celadon) !important; }
+.tt-card.selected { border-color: var(--celadon) !important; box-shadow: inset 0 2px var(--celadon) !important; }
 .tt-card > strong { margin: 4px 0; overflow-wrap: anywhere; }
 .tt-card-compare { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; border-top: 1px solid var(--moon-hairline); padding-top: 4px; margin-top: 4px; }
 .tt-card-compare span { min-width: 0; overflow-wrap: anywhere; }
@@ -1549,11 +1545,6 @@ h2 {
 
 .store-view-label { color: var(--ink-secondary); font-size: 11.5px; }
 
-@media (min-width: 1100px) {
-  .workspace-store-row,
-  .patrol-overview .sectionhead { padding-inline-end: 320px; }
-}
-
 .shop-return {
   border: 0;
   background: transparent;
@@ -1632,7 +1623,7 @@ h2 {
   order: 1;
 }
 
-.patrol-overview > .sectionhead > button { order: 2; }
+.patrol-overview > .sectionhead > button { order: 0; }
 
 .patrol-overview > .sectionhead > h2,
 .patrol-list > h2 {
@@ -1701,30 +1692,15 @@ h2 {
 }
 
 .shop-alert-card {
-  --paper-tone: var(--moon-porcelain);
   position: relative;
-  border: 1px solid var(--moon-hairline);
-  background:
-    repeating-linear-gradient(106deg, transparent 0 4px, color-mix(in srgb, var(--ink-muted) .8%, transparent) 5px, transparent 7px),
-    var(--paper-tone);
-  box-shadow: 0 4px 10px -8px color-mix(in srgb, var(--ink-deep) 40%, transparent);
-}
-
-.shop-alert-card::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 11px;
-  height: 11px;
-  background: linear-gradient(135deg, var(--moon-porcelain-soft) 49%, var(--moon-hairline) 52%, transparent 55%);
-  clip-path: polygon(100% 0, 100% 100%, 0 100%);
-  pointer-events: none;
+  border: 0;
+  border-top: 1px solid var(--moon-hairline);
+  border-radius: 0;
+  background: transparent;
 }
 
 .shop-alert-card.is-attention {
-  --paper-tone: color-mix(in srgb, var(--moon-porcelain) 89%, var(--cinnabar-soft));
-  border-inline-start: 2px solid var(--cinnabar);
+  border-top-color: var(--cinnabar);
 }
 
 .shop-alert-card .tag,
@@ -1987,7 +1963,7 @@ textarea,
   color: var(--ink-deep) !important;
 }
 
-[data-slot='button'][class*='border']:hover:not(:disabled),
+[data-slot='button'][class*='border']:not([class*='bg-primary']):hover:not(:disabled),
 .sidebar-toggle-btn:hover {
   border-color: var(--celadon) !important;
   background: var(--moon-porcelain) !important;
@@ -2225,14 +2201,6 @@ textarea,
   border-radius: 8px !important;
 }
 
-.patrol-toast-dialog {
-  border: 1px solid rgba(181, 58, 53, 0.34) !important;
-  border-inline-start: 3px solid var(--cinnabar) !important;
-  border-radius: 8px !important;
-  color: var(--ink-deep) !important;
-  box-shadow: 0 24px 56px -14px rgba(21, 35, 50, 0.28) !important;
-}
-
 .patrol-stale-notice {
   border-color: var(--border-strong);
   border-inline-start: 3px solid var(--cinnabar);
@@ -2245,7 +2213,7 @@ textarea,
   background: var(--moon-dialog-shade);
 }
 
-:is(.patrol-toast-dialog, .patrol-stale-notice) {
+.patrol-stale-notice {
   background: linear-gradient(90deg, var(--cinnabar), var(--moon-gold) 48%, var(--moon-porcelain)) top /
     100% 2.5px no-repeat, var(--moon-paper-grain) var(--moon-porcelain) !important;
 }
@@ -2542,10 +2510,8 @@ textarea,
   gap: 8px;
   min-width: 0;
   padding: 12px 15px;
-  border: 1px solid var(--moon-hairline);
-  border-inline-start: 2.5px solid var(--collector-status-ink, var(--celadon));
-  border-radius: 6px;
-  background: var(--moon-paper-grain) var(--moon-porcelain);
+  border-block: 1px solid var(--moon-hairline);
+  background: transparent;
   color: var(--ink-deep);
   overflow-wrap: anywhere;
 }

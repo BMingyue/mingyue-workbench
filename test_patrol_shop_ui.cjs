@@ -27,6 +27,18 @@ const localItems=[row('refunds','历史店待核对退款',{status:'unknown'})];
 const shopRows=[{mall_id:'111',name:'巡店测试店铺',captured}];
 let healthItems=[], trafficItems=[];
 let longTermBoostMonitoring, orderDeadlines;
+let inventoryMonitoring;
+function inventoryFixture(activityStockThreshold) {
+  const rows = [[0, 5], [2, 5], [4, 5], [6, 15]];
+  const items = rows.filter(([remaining]) => remaining < activityStockThreshold).map(([remainingStock, activityStock]) => ({
+    spuId: String(800 + remainingStock), kind: 'inventory', alertKey: 'inventory:' + remainingStock,
+    stockTypes: ['activity'], isHot: false, cleared: false, minActivityRemainingStock: remainingStock,
+    lowStockSkus: [], lowActivityStockSkus: [{skuId: '601', skcId: '501', remainingStock, activityStock, activityName: '清仓场'}],
+    stockSummary: '活动库存提醒', reasons: ['活动库存提醒'],
+  }));
+  return {items, stockThreshold: 8, activityStockThreshold, unclearedCount: items.length, warehousePendingCount: 0,
+    stockCoverage: {observedSkus: 4, totalSkus: 4, missingSkus: 0}};
+}
 let importedSpuTitles=[];
 let autoPolicy={enabled:true,interval_minutes:60};
 let notifyPolicy={enabled:true,repeatMinutes:10,sound:true};
@@ -42,6 +54,7 @@ const snapshot=mall=>{
  return {mallId:mall,generatedAt:captured,sources,orderDeadlines,health:{items:health,unclearedCount:health.length},
  ...(mall==='111' && longTermBoostMonitoring ? {longTermBoostMonitoring, pending:0, forceModal:false,
    inventoryMonitoring:{items:[],unclearedCount:0,warehousePendingCount:0,stockCoverage:{observedSkus:21,totalSkus:21,missingSkus:0}}} : {}),
+ ...(mall==='111' && inventoryMonitoring ? {inventoryMonitoring} : {}),
  trafficAttention:{items:traffic,available:true,unclearedCount:traffic.length,
   coverage:{total:traffic.length,observed:traffic.length,fresh:traffic.length,attention:traffic.length,clear:0,unknown:0,stale:0}},
  shopAttention:{items:shopItems,unclearedCount:shopItems.filter(r=>r.status==='attention'&&!r.cleared).length,
@@ -62,6 +75,57 @@ function boostFixture() {
     };
   });
   return {items:rows,totalCount:21,exemptedNoActivityCount:20,withActivityCount:1,otherActivityCount:0};
+}
+
+async function checkInventory(page, refresh) {
+  inventoryMonitoring = inventoryFixture(10);
+  await refresh();
+  const section = page.locator('#patrol-inventory');
+  await section.getByRole('heading', {name: '库存补货提醒（店铺 < 8 · 已出单活动 < 10）'}).waitFor();
+  const filters = section.getByRole('group', {name: '库存补货提醒类型筛选'});
+  const pills = filters.getByRole('button');
+  assert.equal(await pills.count(), 5);
+  for (const [index, name] of ['全部', '活动已售罄（0 件）', '活动剩余 < 10（已出单）', '店铺可售 < 8', '仅看爆品缺货'].entries()) {
+    assert((await pills.nth(index).innerText()).includes(name));
+  }
+  const cards = section.getByRole('article');
+  const inventoryPulse = page.locator('.patrol-pulse-card[aria-controls="patrol-inventory"]');
+  await inventoryPulse.locator('.patrol-pulse-number').filter({hasText: /^4$/}).waitFor();
+  await page.getByRole('group', {name:'重点事项直达'}).getByRole('button', {name:'活动已售罄 1 件'}).click();
+  assert.equal(await cards.count(), 1);
+  assert.equal(await pills.nth(1).getAttribute('aria-pressed'), 'true');
+  await pills.first().click();
+  result.checks.push('总览计入普通活动库存，售罄入口直达对应商品');
+  await cards.last().locator('summary').click();
+  assert.match(await cards.last().innerText(), /清仓场 · 活动剩 6 \/ 提报 15 件/);
+  await pills.nth(1).click();
+  assert.equal(await cards.count(), 1);
+  await cards.first().locator('summary').click();
+  assert.match(await cards.first().innerText(), /清仓场 · 活动已售罄 0 \/ 提报 5 件/);
+  result.checks.push('库存筛选顺序、售罄单独筛选及活动名称、剩余与提报件数');
+  await pills.first().click();
+  await section.locator('summary').filter({hasText:'调整活动库存预警'}).click();
+  const input = section.getByRole('spinbutton', {name: /已出单活动预警阈值/});
+  assert.equal(await input.inputValue(), '10');
+  for (const value of ['0', '501', '2.5']) {
+    await input.fill(value);
+    assert.equal(await input.evaluate(node => node.checkValidity()), false);
+  }
+  await input.fill('3');
+  await section.getByRole('button', {name: '保存', exact: true}).click();
+  await section.getByRole('heading', {name: '库存补货提醒（店铺 < 8 · 已出单活动 < 3）'}).waitFor();
+  await section.getByText(/已保存本店活动阈值 3 件/).waitFor();
+  assert.equal(await cards.count(), 2);
+  assert.match(await cards.last().innerText(), /SPU 802/);
+  inventoryMonitoring = {...inventoryFixture(3), items: [], unclearedCount: 0};
+  await refresh();
+  await cards.first().waitFor({state: 'detached'});
+  assert.equal(await input.inputValue(), '3');
+  assert.match(await section.locator('h2').innerText(), /店铺 < 8 · 已出单活动 < 3/);
+  result.checks.push('活动阈值校验、只保存本店活动阈值、立即刷新与空列表保留双阈值');
+  inventoryMonitoring = undefined;
+  await refresh();
+  await section.waitFor({state: 'detached'});
 }
 
 async function checkLongTermBoost(page, refresh, applyPreset, shot) {
@@ -214,7 +278,7 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   };
   const initialRead = page.waitForResponse(value => value.url().includes('/api/tracking/overview?'));
   await page.goto(testUrl.href);
-  await initialRead;
+  assert.equal(new URL((await initialRead).url()).searchParams.get('view'), 'sanctuary');
   await page.getByText('今日巡店清平 · 静候雪落', {exact: true}).waitFor();
   assert.equal(await stage.count(), 0);
   for (const response of ['error', {}, {products: []}, {...populated, mallId: '222'}]) {
@@ -489,6 +553,11 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
    if(url.origin!==testUrl.origin){result.external.push(url.href);return route.abort('blockedbyclient');}
    if(request.method()!=='GET'){
     const body=request.postDataJSON();result.writes.push({path:p,body});
+    if (p === '/api/tracking/settings') {
+      assert.deepEqual(body, {mall_id: '111', activity_low_stock_threshold: 3});
+      inventoryMonitoring = inventoryFixture(body.activity_low_stock_threshold);
+      return route.fulfill({json: {success: true, mallId: '111', settings: {activity_low_stock_threshold: 3}}});
+    }
     if(p==='/api/collector/collect-now'){
      assert.equal(authPaused,false);
      const expectedClient=body.mall_id==='222'?edgeClientId:clientId;
@@ -536,6 +605,80 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
    await page.getByRole('button',{name:'刷新预警',exact:true}).click();
    await loaded;
   };
+  if (process.env.WB_READ_RECOVERY_ONLY) {
+   const views = [];
+   const etag = '"poll-1"';
+   await page.route('**/api/collector/control', route => {
+    if (route.request().headers()['if-none-match'] === etag) {
+     return route.fulfill({status:304, headers:{ETag:etag}});
+    }
+    const client = {client_id:clientId, browser:'Chrome', mall_id:'111', store_name:collectorName,
+     at:captured, version:'0.33.11'};
+    const other = {...client, client_id:edgeClientId, browser:'Edge', mall_id:'222', store_name:'第二家店'};
+    const control = {clients:{[clientId]:client, [edgeClientId]:other}, commands:[], auto_policies:{default:autoPolicy}};
+    return route.fulfill({headers:{ETag:etag}, json:control});
+   });
+   await page.route('**/api/tracking/overview?*', route => {
+    const url = new URL(route.request().url());
+    views.push(url.searchParams.get('view'));
+    if (url.searchParams.has('view')) return route.fulfill({status:400, body:'unsupported'});
+    return route.fulfill({json:{success:true, mallId:'111', products:[
+     {spuId:'789', isHot:true, title:'旧接口爆品', yesterdayOrders:20, orders7d:100, peakDayOrders:35},
+    ]}});
+   });
+   await page.goto(testUrl.href);
+   const summary = page.getByRole('heading',{name:'客服与订单提醒 · 待处理 2 · 待核对 1',exact:true});
+   await summary.waitFor();
+   await page.getByRole('button',{name:'知道了',exact:true}).click();
+   await page.locator('.sanctuary-seat[data-spu="789"]').waitFor();
+   assert.deepEqual(views, ['sanctuary', null]);
+   result.checks.push('旧后端拒绝精简视图时回退完整接口');
+
+   const hint = page.locator('.patrol-overview [role=status]').filter({hasText:'本店上次的巡店数据'});
+   await page.route('**/api/patrol/state?*', route => route.fulfill({status:503, body:'busy'}), {times:1});
+   await refresh();
+   await hint.waitFor();
+   assert(await summary.isVisible());
+   assert.equal(await page.locator('.patrol-overview [role=alert]').count(), 0);
+   await refresh();
+   await hint.waitFor({state:'detached'});
+   result.checks.push('503 保留本店巡店清单，恢复后清除提示');
+
+   const unchanged = page.waitForResponse(response => response.url().endsWith('/api/collector/control')
+     && response.status() === 304);
+   await page.clock.fastForward(8100);
+   await unchanged;
+   assert.equal(await page.locator('.workspace-store-title strong').innerText(), collectorName);
+   result.checks.push('采集轮询带 ETag，304 保留已连接店铺');
+
+   let slowRequest;
+   await page.route('**/api/patrol/state?*', route => { slowRequest = route; }, {times:1});
+   const inFlight = page.waitForRequest(request => request.url().includes('/api/patrol/state?'));
+   await page.getByRole('button',{name:'刷新预警',exact:true}).click();
+   await inFlight;
+   await page.clock.fastForward(20_100);
+   await hint.waitFor();
+   await slowRequest.abort();
+   assert.match(await hint.innerText(), /超时/);
+   assert(await summary.isVisible());
+   await refresh();
+   await hint.waitFor({state:'detached'});
+   result.checks.push('读取超时保留清单，可手动恢复');
+
+   await page.route('**/api/patrol/state?mall_id=222', route => route.fulfill({status:503, body:'busy'}));
+   await page.getByRole('button',{name:/^切换本机店铺/}).click();
+   await page.getByRole('dialog',{name:'切换本机店铺'}).getByRole('button',{name:/第二家店.*Edge/}).click();
+   await page.locator('.patrol-overview [role=alert]').filter({hasText:'本地服务繁忙'}).waitFor();
+   assert.equal(await summary.count(), 0);
+   assert.equal(await hint.count(), 0);
+   assert.equal(await page.locator('.sanctuary-seat').count(), 0);
+   result.checks.push('新店首读 503 清空旧店巡店清单和瑞兽台');
+   assert.deepEqual(result.errors, []);
+   assert.deepEqual(result.external, []);
+   assert.deepEqual(result.writes, []);
+   console.log(JSON.stringify(result));
+   return;
+  }
   await page.goto(testUrl.href,{waitUntil:'domcontentloaded',timeout:45000});
   await page.locator('.connection.connected').waitFor();
   const panel=page.getByRole('region',{name:'客服与订单红点预警'});
@@ -569,6 +712,20 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
    await response;
   };
+  await page.getByRole('button', {name:'快捷搜索工具、店铺和商品'}).click();
+  await guide.getByRole('button', {name:'工具',exact:true}).click();
+  await guideOption(/^上新核价分类/).waitFor();
+  assert.equal(await guideOption(/^重启工作台/).count(), 0);
+  await guideSearch.fill('巡店预警');
+  await guide.getByRole('button', {name:'店铺',exact:true}).click();
+  assert.equal(await guideSearch.inputValue(), '巡店预警');
+  assert.equal(await guide.getByRole('option').count(), 0);
+  await page.keyboard.press('Escape');
+  await openGuide();
+  assert.equal(await guideSearch.inputValue(), '');
+  await guideOption(/^重启工作台/).waitFor();
+  await page.keyboard.press('Escape');
+  result.checks.push('侧栏快捷搜索按范围过滤，保留查询词，关闭后复位');
   const header=page.locator('main > header');
   assert.equal(await header.locator('.headtools').count(),0);
   assert.equal(await header.getByRole('button',{name:/普通模式|专业模式|刷新|重启|上新画布/}).count(),0);
@@ -594,15 +751,24 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
     {parentOrderSn:'PO-4',stage:'deliver',deliverBy:at(60)},
     {parentOrderSn:'PO-5',stage:'ship'},
     {parentOrderSn:'PO-6',stage:'deliver',deliverBy:at(3200)},
+    {parentOrderSn:'PO-8',stage:'deliver',shipBy:at(-3200)},
+    {parentOrderSn:'PO-9',stage:'review'},
+    {parentOrderSn:'PO-10',stage:'ship',shipBy:at(-150),createdAt:at(-80)},
   ]};
   await refresh();
   await page.getByRole('alertdialog').filter({hasText:'订单时效 4 单'}).waitFor();
   await page.locator('.sidebar-badge-dot').filter({hasText:'6'}).first().waitFor();
   await page.getByRole('button',{name:'知道了',exact:true}).click();
-  for (const label of ['发货逾期','超预计未签收','发货临期','送达临期','待核对']) {
+  for (const label of ['发货逾期','超预计未签收','发货临期','送达临期']) {
     await deadlines.getByRole('button',{name:label+' 1',exact:true}).click();
     assert.equal(await deadlines.locator('summary').count(),1);
   }
+  await deadlines.getByRole('button',{name:'待核对 4',exact:true}).click();
+  assert.equal(await deadlines.locator('summary').count(),4);
+  for (const reason of ['缺少最晚发货时间','缺少预计送达时间','状态或时间冲突','截止时间早于下单时间']) {
+    assert.equal(await deadlines.locator('summary').filter({hasText:reason}).count(),1);
+  }
+  assert.match(await deadlines.getByRole('status').innerText(), /1 单缺少预计送达时间.*0\.33\.13/);
   await deadlines.getByRole('button',{name:'发货临期 1'}).click();
   await deadlines.locator('summary').click();
   assert.match(await deadlines.innerText(), /剩余 7 小时/);
@@ -841,7 +1007,7 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
    })));
    assert(await panel.locator('.shop-alert-card').evaluateAll(nodes=>nodes.every(node=>{
     const style=getComputedStyle(node);
-    return style.backdropFilter==='none'&&style.borderRadius==='4px'&&style.backgroundColor!=='rgba(0, 0, 0, 0)';
+    return style.backdropFilter==='none'&&style.borderRadius==='0px'&&style.backgroundColor==='rgba(0, 0, 0, 0)'&&style.boxShadow==='none';
    })));
    await noHorizontalOverflow();
    const names={'celadon-soft':'celadon','ink-night':'ink-night','parchment-warm':'parchment','moon-ivory':'moon-ivory'};
@@ -853,7 +1019,7 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   assert.equal(await panel.getByRole('article').count(),4);
   await shot('patrol-expanded-details');
   await panel.getByRole('button',{name:'收起无红点',exact:true}).click();
-  result.checks.push('混合态保留活跃宣纸折笺与待核对，明确零项默认收纳并可展开；四套主题题额和折笺均无磨砂');
+  result.checks.push('混合态保留活跃提醒与待核对，明确零项默认收纳并可展开。四套主题题额和提醒均为透明底');
 
   await chooseSimple();
   await applyScreenshotPreset('celadon-soft');
@@ -909,6 +1075,7 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   await trafficFilters.getByRole('button',{name:'T恤（1）',exact:true}).click();
   assert.equal(await trafficTarget.count(),0);
   await chooseGuide('商品状态',/^商品状态/);
+  await page.getByRole('button',{name:'展开进阶筛选'}).click();
   await page.getByLabel('平台类目筛选',{exact:true}).waitFor();
   await openGuide();
   await guideSearch.fill('针织围巾');
@@ -985,6 +1152,7 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   await panel.getByRole('button',{name:'展开明细',exact:true}).waitFor();
   assert.equal(await panel.locator('.shop-quiet-tag').count(),4);
   assert.equal(await panel.getByRole('article').count(),0);
+  await checkInventory(page, refresh);
   await checkLongTermBoost(page, refresh, applyScreenshotPreset, shot);
   await zen.getByRole('button',{name:'展开巡店明细',exact:true}).click();
   assert.equal(await panel.getByRole('article').count(),4);

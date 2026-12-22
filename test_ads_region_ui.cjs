@@ -33,6 +33,12 @@ test('promotion picker only selects the unique US option in the regional menu', 
       '<div id="shops" hidden><div>切换店铺</div><div><span>原店</span><span>半托管</span></div>'+
       '<div><span id="target">任务店</span><span>半托管</span><span id="select">切换</span></div></div>';
     const shops=document.querySelector('#shops');
+    if(mode==='late'){
+      let waits=0;
+      const account=document.querySelector('#account');
+      account.hidden=true;
+      window.wait=async()=>{if(++waits===28)account.hidden=false};
+    }
     if(mode==='duplicate')shops.insertAdjacentHTML('beforeend','<div><span>任务店</span><span>切换</span></div>');
     const accountMenu=document.querySelector('#accountMenu');
     document.querySelector('#account').onclick=()=>{accountMenu.hidden=false;steps.push('account')};
@@ -44,6 +50,7 @@ test('promotion picker only selects the unique US option in the regional menu', 
     }catch(error){return {steps,ok:false,message:error.message}}
   },mode);
   assert.deepEqual(await switchShop('ok'),{steps:['account','list','CLEAR_CAPTURED_REQUEST','switch'],ok:true});
+  assert.deepEqual(await switchShop('late'),{steps:['account','list','CLEAR_CAPTURED_REQUEST','switch'],ok:true});
   for(const mode of ['foreign','drift','duplicate','clear-failed']){
     const result=await switchShop(mode);
     assert.ok(!result.ok && !result.steps.includes('switch'),mode);
@@ -63,6 +70,11 @@ test('promotion picker only selects the unique US option in the regional menu', 
     const menu=document.querySelector('#menu');
     const region=document.querySelector('#region');
     const current=document.querySelector('#current');
+    if(mode==='late' || mode==='missing'){
+      let waits=0;
+      region.hidden=true;
+      window.wait=async()=>{if(++waits===28 && mode==='late')region.hidden=false};
+    }
     current.textContent=mode==='us'?'美国':mode==='eu'?'欧区':'全球（除美国,欧区）';
     if(mode==='duplicate')menu.insertAdjacentHTML('beforeend','<label><input type="radio">美国</label>');
     if(mode==='disabled')document.querySelector('#us').disabled=true;
@@ -70,13 +82,16 @@ test('promotion picker only selects the unique US option in the regional menu', 
     document.querySelector('#us').onclick=()=>steps.push('select US');
     document.querySelector('#campaign').onclick=()=>steps.push('wrong target');
     try{
-      await wbSelectAdsUs({tabId:5,payload:{mallId:'123',marker:mode==='foreign'?'other':'owned'}});
+      const marker=mode==='foreign'?'other':mode==='no-marker'?undefined:'owned';
+      await wbSelectAdsUs({tabId:5,payload:{mallId:'123',marker}});
       return {steps,ok:true};
-    }catch(error){return {steps,ok:false,message:error.message}}
+    }catch(error){return {steps,ok:false,message:error.message,retryable:error.retryable}}
   },mode);
   assert.deepEqual(await run('global'),{steps:['open','CLEAR_CAPTURED_REQUEST','select US'],ok:true});
+  assert.deepEqual(await run('late'),{steps:['open','CLEAR_CAPTURED_REQUEST','select US'],ok:true});
+  assert.equal((await run('missing')).retryable,true);
   assert.deepEqual(await run('us'),{steps:[],ok:true});
-  for(const mode of ['foreign','eu','disabled','duplicate','clear-failed']){
+  for(const mode of ['foreign','no-marker','eu','disabled','duplicate','clear-failed']){
     const result=await run(mode);
     assert.equal(result.ok,false,mode);
     assert.ok(!result.steps.includes('select US') && !result.steps.includes('wrong target'),mode);

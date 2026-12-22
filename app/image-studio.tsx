@@ -60,6 +60,7 @@ export default function ImageStudio({
   const [starting, setStarting] = useState(false);
   const [frameNonce, setFrameNonce] = useState(0);
   const [immersive, setImmersive] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const wasOnlineRef = useRef(initialStudioOnline === true);
@@ -204,6 +205,20 @@ export default function ImageStudio({
             </Button>
           )}
 
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setImmersive((v) => !v)}
+            title={immersive ? '退出全屏沉浸画布 (Esc)' : '展开为全屏沉浸画布'}
+          >
+            {immersive ? <Minimize2 size={14} /> : <Expand size={14} />}
+            {immersive ? '标准视图' : '沉浸全屏'}
+          </Button>
+
+          <Button size="sm" variant="outline" onClick={() => setToolsOpen(open => !open)}
+            aria-expanded={toolsOpen} aria-controls="studio-display-tools">画布工具 {toolsOpen ? '收起' : '⌄'}</Button>
+        </div>
+        <div id="studio-display-tools" className="studio-toolbar-right" data-task hidden={!toolsOpen}>
           {onToggleSidebar && !immersive && (
             <Button
               variant="outline"
@@ -229,17 +244,6 @@ export default function ImageStudio({
             <RefreshCw size={14} />
             刷新画布
           </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setImmersive((v) => !v)}
-            title={immersive ? '退出全屏沉浸画布 (Esc)' : '展开为全屏沉浸画布'}
-          >
-            {immersive ? <Minimize2 size={14} /> : <Expand size={14} />}
-            {immersive ? '标准视图' : '沉浸全屏'}
-          </Button>
-
           <a className="studio-open-external" href={targetUrl} target="_blank" rel="noreferrer">
             独立窗口
             <ArrowUpRight size={14} />

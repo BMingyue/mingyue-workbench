@@ -453,7 +453,8 @@
       if (status.done) {
         state.failedIds = [...new Set([...status.failedIds, ...status.remainingIds])];
         logBlocked(plan);
-        if (state.failedIds.length) log(`可重试或尚未提交：${state.failedIds.join('、')}`);
+        if (state.failedIds.length > 3) log(`可重试或尚未提交 ${state.failedIds.length} 条，可点击下方按钮保留全部编号`);
+        else if (state.failedIds.length) log(`可重试或尚未提交：${state.failedIds.join('、')}`);
         if (status.pendingIds.length) log(`已获咨询许可，请人工核实：${status.pendingIds.join('、')}`);
         return;
       }
@@ -640,73 +641,105 @@
     return publishEntry;
   }
 
-  function closeControl(scope) {
-    const labelled = queryDeep('button,[role="button"],[title],[aria-label],[class*="close" i],[data-testid*="close" i],span', scope)
-      .find(element => usable(element) && [briefText(element), element.title, element.getAttribute('aria-label')]
-        .some(label => /^(?:[×✕✖]|关闭|close)$/i.test(normalizeText(label))));
-    if (labelled) return labelled;
-    return queryDeep('[class*="close" i],[data-testid*="close" i]', scope)
-      .find(element => {
-        if (!usable(element) || briefText(element)) return false;
-        const rect = element.getBoundingClientRect();
-        return rect.width <= 48 && rect.height <= 48;
-      }) || null;
+  function popupCloseControls(dialog) {
+    const bounds = dialog.getBoundingClientRect();
+    const targets = new Map();
+    const selector = 'button,[role="button"],[title],[aria-label],[class*="close" i],[data-testid*="close" i],span';
+    for (const icon of queryDeep(selector, dialog)) {
+      if (!usable(icon) || icon.closest('[class*="clear" i],[class*="IPT_" i],[data-testid*="clear" i]')) continue;
+      const button = icon.closest('button,[role="button"]');
+      const target = button && insideScope(button, dialog) ? button : icon;
+      if (!usable(target) || target.querySelector('input,textarea,[class*="clear" i],[class*="IPT_" i]')) continue;
+      const testId = icon.getAttribute('data-testid');
+      const modalClose = testId === 'beast-core-modal-icon-close';
+      const beast = modalClose || testId === 'beast-core-icon-close';
+      const labels = [briefText(icon), icon.title, icon.getAttribute('aria-label')];
+      const labelled = labels.some(label => /^(?:[×✕✖]|关闭|close)$/i.test(normalizeText(label)));
+      const rect = icon.getBoundingClientRect();
+      const smallIcon = !briefText(icon) && rect.width <= 48 && rect.height <= 48 &&
+        icon.matches('[class*="close" i],[data-testid*="close" i]');
+      if (!beast && !labelled && !smallIcon) continue;
+      const topRight = Math.abs(rect.top - bounds.top) <= 96 && Math.abs(bounds.right - rect.right) <= 96;
+      // Generic Beast close icons also serve as input suffixes.
+      const namedClose = labels.some(label => /^(关闭|close)$/i.test(normalizeText(label)));
+      if (!modalClose && !namedClose && target.previousElementSibling?.matches('input,textarea')) continue;
+      if (!beast && !namedClose && !topRight && target.nextElementSibling?.matches('input,textarea')) continue;
+      const score = (modalClose ? 8 : beast ? 4 : 0) + (topRight ? 2 : 0) + (labelled ? 1 : 0);
+      targets.set(target, Math.max(score, targets.get(target) || 0));
+    }
+    return [...targets.keys()].sort((a, b) => targets.get(b) - targets.get(a));
+  }
+
+  function clickPopupClose(target) {
+    if (typeof target.click === 'function') safeClick(target);
+    else target.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, composed: true, view: window}));
   }
 
   function searchControls(dialog) {
-    const query = findByText('查询', {within: dialog});
-    if (!query) return null;
-    const inputs = queryDeep(SEARCH_INPUT, dialog).filter(input => isVisible(input) && !excluded(input));
-    const labelled = inputs.find(input => /请输入完整\s*SKC|SKC\s*ID/i.test(
-      `${input.placeholder || ''} ${input.getAttribute('aria-label') || ''}`
+    const visible = queryDeep('input,textarea', dialog).filter(input => isVisible(input) && !excluded(input));
+    if (visible.length >= 3) return null;
+    const inputs = visible.filter(input => input.matches(SEARCH_INPUT) && usable(input) && !input.readOnly &&
+      !input.closest('[role="search"],[class*="filter" i],[id*="filter" i],[data-testid*="filter" i]'));
+    const input = inputs.find(element => /请输入完整\s*SKC|SKC\s*ID/i.test(
+      `${element.placeholder || ''} ${element.getAttribute('aria-label') || ''}`
     ));
-    const input = labelled || (inputs.length === 1 ? inputs[0] : null);
-    return input && !/消息|遇到的问题|简单描述/.test(input.placeholder || '') ? {input, query} : null;
+    if (!input) return null;
+    const query = findByText(['查询', '搜索'], {within: dialog});
+    return query ? {input, query} : null;
+  }
+
+  function separatePopup(element, chat) {
+    return chat && !insideScope(element, chat) && !insideScope(chat, element) &&
+      !excluded(element) && isVisible(element);
   }
 
   function findSkcSearchDialog() {
     const chat = findChat();
-    const isPopup = element => isVisible(element) && !excluded(element) &&
-      (!chat || !element.contains(chat)) && !/发送下架商品信息/.test(briefText(element));
-    const candidates = queryDeep(DIALOG_SELECTOR).filter(element => isPopup(element) && searchControls(element));
-    const explicit = candidates.find(element => element.matches('[role="dialog"],[aria-modal="true"],dialog'));
-    if (explicit) return explicit;
-    let fallback = null;
-    for (const input of queryDeep(SEARCH_INPUT).filter(element => isVisible(element) && !excluded(element))) {
-      const explicitSkc = /请输入完整\s*SKC/i.test(`${input.placeholder || ''} ${input.getAttribute('aria-label') || ''}`);
-      for (let node = input.parentElement, depth = 0; node && depth < 6; node = node.parentElement, depth += 1) {
-        if (node === chat || node === document.body) break;
-        const bounds = node.getBoundingClientRect();
-        if (bounds.width <= 1200 && isPopup(node) && searchControls(node)?.input === input) {
-          if (closeControl(node)) return node;
-          if (explicitSkc && !fallback && bounds.height <= 700) fallback = node;
-        }
-      }
-    }
-    // Generic class matches alone can also describe an inline page filter.
-    return candidates.find(element => element.closest('[aria-modal="true"],[role="dialog"],dialog') || closeControl(element)) || fallback;
+    if (!chat) return null;
+    // A tiled goods page can be narrower than a modal. Only inspect independent dialogs.
+    const candidates = queryDeep(DIALOG_SELECTOR).filter(element => separatePopup(element, chat) &&
+      !briefText(element).includes('发送下架商品信息') && searchControls(element));
+    return candidates.find(element => element.matches('[role="dialog"],[aria-modal="true"],dialog')) ||
+      candidates.find(element => popupCloseControls(element).length) ||
+      candidates.find(element => element.matches('[class*="MDL_" i],.ant-modal,.el-dialog')) || null;
   }
 
   function wrongProductDialog(previousDialogs) {
-    const marked = queryDeep(DIALOG_SELECTOR).filter(element => isVisible(element) && !excluded(element) &&
-      briefText(element).includes('发送下架商品信息') && !element.contains(findChat()));
-    if (marked.length) return marked.find(element => element.matches('[role="dialog"],[aria-modal="true"],dialog')) || marked.at(-1);
-    const title = findByText('发送下架商品信息');
-    for (let node = title?.parentElement, depth = 0; node && depth < 6; node = node.parentElement, depth += 1) {
-      if (closeControl(node) && briefText(node).includes('申请下架')) return node;
-    }
-    if (!previousDialogs) return null;
     const chat = findChat();
-    return queryDeep('[role="dialog"],[aria-modal="true"],dialog').find(element =>
-      !previousDialogs.has(element) && !element.contains(chat) && isVisible(element) && !excluded(element) &&
-      /商品|SKC|SKU|SPU/i.test(briefText(element)) && closeControl(element)) || null;
+    if (!chat) return null;
+    const dialogs = queryDeep(DIALOG_SELECTOR).filter(element => separatePopup(element, chat));
+    const marked = dialogs.filter(element => briefText(element).includes('发送下架商品信息'));
+    const explicit = '[role="dialog"],[aria-modal="true"],dialog';
+    if (marked.length) return marked.find(element => element.matches(explicit)) ||
+      marked.find(element => popupCloseControls(element).length) || marked[0];
+    if (!previousDialogs) return null;
+    return dialogs.find(element => element.matches(explicit) && !previousDialogs.has(element) &&
+      /商品|SKC|SKU|SPU/i.test(briefText(element)) && !element.querySelector(SEARCH_INPUT) &&
+      popupCloseControls(element).length) || null;
   }
 
-  async function closePopup(dialog, stillOpen) {
-    const close = closeControl(dialog);
-    if (close) safeClick(close);
-    else (document.activeElement || dialog).dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
-    await waitFor(() => !stillOpen(), 2000, '客服弹窗无法关闭，请手动关闭后重试');
+  async function closePopup(dialog, stage) {
+    const title = briefText(dialog.querySelector('h1,h2,h3,[role="heading"],[class*="title" i]')).slice(0, 40);
+    const description = title ? `${stage}「${title}」` : stage;
+    const attempted = new Set();
+    let escaped = false;
+    let nextAttempt = 0;
+    await waitFor(() => {
+      if (!isVisible(dialog)) return true;
+      if (escaped || Date.now() < nextAttempt || !separatePopup(dialog, findChat())) return false;
+      const close = popupCloseControls(dialog).find(target => !attempted.has(target));
+      if (close) {
+        attempted.add(close);
+        clickPopupClose(close);
+      } else {
+        escaped = true;
+        const active = document.activeElement;
+        const target = active && insideScope(active, dialog) ? active : dialog;
+        target.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+      }
+      nextAttempt = Date.now() + 350;
+      return !isVisible(dialog);
+    }, 2000, `${description}无法关闭，请手动关闭后重试`);
   }
 
   function exactIdPattern(id) {
@@ -784,7 +817,7 @@
     const alreadyOpen = findSkcSearchDialog();
     if (alreadyOpen) return alreadyOpen;
     const wrong = wrongProductDialog();
-    if (wrong) await closePopup(wrong, () => isVisible(wrong));
+    if (wrong) await closePopup(wrong, '打开搜索前的下架弹窗');
     const entry = await ensureChatReady();
     const openFrom = (link, timeout, error) => {
       const prior = new Set(queryDeep(DIALOG_SELECTOR).filter(isVisible));
@@ -800,12 +833,12 @@
     const dialog = findSkcSearchDialog();
     if (dialog) return dialog;
     const unexpected = opened || wrongProductDialog();
-    if (unexpected) await closePopup(unexpected, () => isVisible(unexpected));
+    if (unexpected) await closePopup(unexpected, '点击“发商品”后出现的其他表单');
 
     const freshEntry = await ensureChatReady({forceRefresh: true});
     const refreshed = await openFrom(freshEntry, 12000, '客服未打开 SKC 搜索小窗');
     if (refreshed === findSkcSearchDialog()) return refreshed;
-    await closePopup(refreshed, () => isVisible(refreshed));
+    await closePopup(refreshed, '刷新客服入口后出现的其他表单');
     throw Error('客服打开了其他商品表单，请稍后重试');
   }
 
@@ -823,20 +856,31 @@
     const queriedAt = Date.now();
     let sawLoading = false;
     const result = await waitFor(() => {
-      if (findSkcSearchDialog() !== dialog) return null;
+      if (!isVisible(dialog)) return null;
       if (isLoading(dialog)) {
         sawLoading = true;
         return null;
       }
+      if (findSkcSearchDialog() !== dialog || searchControls(dialog)?.input.value !== id) return null;
+      const elapsed = Date.now() - queriedAt;
       const match = resultRows(dialog).find(({row}) => rowMatches(row, id) &&
-        (sawLoading || priorRows.get(row) !== normalizedText(row) || Date.now() - queriedAt >= 500));
+        (sawLoading || priorRows.get(row) !== normalizedText(row) || elapsed >= 500));
       if (match) return match;
-      const empty = emptyResults(dialog).find(element => sawLoading || priorEmpty.get(element) !== normalizedText(element));
+      // Some responses reuse the exact same empty node without showing a spinner.
+      const empty = emptyResults(dialog).find(element =>
+        sawLoading || priorEmpty.get(element) !== normalizedText(element) || elapsed >= 900);
       return empty ? {notFound: normalizedText(empty)} : null;
     }, 12000, `查询 SKC ${id} 后未收到匹配结果`);
     if (result.notFound) {
-      await closePopup(dialog, findSkcSearchDialog);
-      throw Error(`未查到 SKC ${id}（${result.notFound}）`);
+      const message = `未查到 SKC ${id}（${result.notFound}）`;
+      try {
+        await closePopup(dialog, '查询无结果后的 SKC 搜索窗');
+      } catch (error) {
+        if (error.code || state.stopping) throw error;
+        const reusable = findSkcSearchDialog() === dialog && usable(searchControls(dialog)?.query) && !isLoading(dialog);
+        throw Error(`${message}，${reusable ? 'SKC 搜索窗未关闭，可继续查询' : error.message}`);
+      }
+      throw Error(message);
     }
     if (dryRun) return 'dry-run';
 

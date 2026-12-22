@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import image_studio_bridge
+import native_host
 import register_native_host
 
 
@@ -66,6 +67,57 @@ class ColleagueCompatibilityTests(unittest.TestCase):
                  patch.dict(os.environ, {'TEMU_IMAGE_STUDIO_DIR': '', 'TEMU_WORKBENCH_DATA': str(data_dir)}):
                 found = image_studio_bridge.locate_studio_dir()
                 self.assertEqual(found, studio.resolve())
+
+
+class NativeHostForceRestartFallbackTests(unittest.TestCase):
+    def test_falls_back_to_direct_spawn_when_scheduled_task_does_not_launch_supervisor(self):
+        with patch.object(native_host, '_log'), \
+             patch.object(native_host, '_has_matching_scheduled_supervisor', return_value=True), \
+             patch.object(native_host, '_run_schtasks', return_value=True), \
+             patch.object(native_host, '_stop_workspace_services'), \
+             patch.object(native_host, '_clear_stale_vinext_lock'), \
+             patch.object(native_host, '_supervisor_running', return_value=False), \
+             patch.object(native_host, '_spawn_direct_services') as spawn_direct, \
+             patch.object(native_host, '_probe_backend', side_effect=[None, {'version': '2026.12.09.1'}]), \
+             patch.object(native_host, '_probe_frontend', return_value=True), \
+             patch.object(native_host.time, 'sleep'):
+            res = native_host.force_restart(wait_timeout=1.0, task_verify_timeout=0.0)
+            spawn_direct.assert_called_once()
+            self.assertTrue(res['ok'])
+            self.assertTrue(res['fallback_direct'])
+            self.assertEqual(res['error'], '')
+
+    def test_uses_scheduled_task_without_direct_spawn_when_supervisor_starts(self):
+        with patch.object(native_host, '_log'), \
+             patch.object(native_host, '_has_matching_scheduled_supervisor', return_value=True), \
+             patch.object(native_host, '_run_schtasks', return_value=True), \
+             patch.object(native_host, '_stop_workspace_services'), \
+             patch.object(native_host, '_clear_stale_vinext_lock'), \
+             patch.object(native_host, '_supervisor_running', return_value=True), \
+             patch.object(native_host, '_spawn_direct_services') as spawn_direct, \
+             patch.object(native_host, '_probe_backend', return_value={'version': '2026.12.09.1'}), \
+             patch.object(native_host, '_probe_frontend', return_value=True), \
+             patch.object(native_host.time, 'sleep'):
+            res = native_host.force_restart(wait_timeout=1.0, task_verify_timeout=0.0)
+            spawn_direct.assert_not_called()
+            self.assertTrue(res['ok'])
+            self.assertFalse(res['fallback_direct'])
+            self.assertEqual(res['error'], '')
+
+    def test_failed_restart_exposes_actionable_error_field(self):
+        with patch.object(native_host, '_log'), \
+             patch.object(native_host, '_has_matching_scheduled_supervisor', return_value=False), \
+             patch.object(native_host, '_stop_workspace_services'), \
+             patch.object(native_host, '_clear_stale_vinext_lock'), \
+             patch.object(native_host, '_spawn_direct_services') as spawn_direct, \
+             patch.object(native_host, '_probe_backend', return_value=None), \
+             patch.object(native_host, '_probe_frontend', return_value=False), \
+             patch.object(native_host.time, 'sleep'):
+            res = native_host.force_restart(wait_timeout=0.0, task_verify_timeout=0.0)
+            spawn_direct.assert_called_once()
+            self.assertFalse(res['ok'])
+            self.assertEqual(res['error'], res['message'])
+            self.assertTrue(bool(res['error']))
 
 
 if __name__ == '__main__':

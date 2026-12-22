@@ -135,29 +135,30 @@ test('full sync orders and ads keep short default windows while standalone histo
 
 test('outbox drains uploads queued by other tracks during a flush without falsely reporting pending',async()=>{
  const pendingPrefix='workbench.outbox.v1.';
- const storage={[pendingPrefix+'products']:{id:'products',observed_at:'1'}};
+ const storage={[pendingPrefix+'products']:{id:'products',observed_at:'1',path:'/api/client/products/upload',body:{mall_id:'123'}}};
  const writes=[];
- const chrome={storage:{local:{
+ const chrome={runtime:{getManifest:()=>({version:'0.33.11'})},storage:{local:{
   get:async key=>key==null?{...storage}:{[key]:storage[key]},
   set:async patch=>Object.assign(storage,patch),
   remove:async key=>delete storage[key],
  }}};
  let releaseProducts;
  const productReceipt=new Promise(resolve=>{releaseProducts=resolve});
- const context=vm.createContext({chrome,AbortSignal,WORKBENCH_CONFIG:{api:'local'},wbBridgeFetch:async(_url,options)=>{
-  const {id}=JSON.parse(options.body);
-  writes.push(id);
+ const context=vm.createContext({chrome,AbortSignal,TextEncoder,crypto:require('node:crypto').webcrypto,
+  navigator:{userAgent:'Chrome/123'},WORKBENCH_CONFIG:{api:'local'},wbBridgeFetch:async(_url,options)=>{
+  const {id,path}=JSON.parse(options.body);
+  writes.push(path);
   if(id==='products')await productReceipt;
   return {ok:true,json:async()=>({id})};
  }});
  const sync=fs.readFileSync('browser_extension/workbench-sync.js','utf8');
- vm.runInContext(sync.slice(sync.indexOf('const WB_PREFIX='),sync.indexOf('async function wbMirror')),context);
+ vm.runInContext(sync.slice(0,sync.indexOf('async function wbMirror')),context);
  const first=context.wbFlush();
  await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual(writes,['products']);
- storage[pendingPrefix+'ads']={id:'ads',observed_at:'2'};
+ assert.deepEqual(writes,['/api/client/products/upload']);
+ await context.wbEnqueue({method:'POST',path:'/api/client/ads/save',body:{mall_id:'123'}});
  const second=context.wbFlush();
  releaseProducts();
  assert.deepEqual((await Promise.all([first,second])).map(result=>result.pending),[0,0]);
- assert.deepEqual(writes,['products','ads']);
+ assert.deepEqual(writes,['/api/client/products/upload','/api/client/ads/save']);
 });

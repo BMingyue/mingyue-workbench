@@ -86,11 +86,16 @@ test('price review presets editor supports shared templates, store overrides, re
     const loaded = (scope,name) => field('载入已有预设').selectOption(JSON.stringify([scope,name]));
     const status = text => editor.getByRole('status').getByText(text,{exact:true}).waitFor();
 
+    const presetFold = editor.locator('summary').filter({hasText:'编辑价格预设'});
+    await presetFold.waitFor();
+    assert.equal(await field('保存范围').isVisible(),false);
+    await presetFold.click();
     await field('保存范围').waitFor();
     assert.deepEqual(
       await page.locator('main section.panel > .sectionhead h2, main section.panel > h2').allTextContents(),
-      ['核价价格预设管理','核价档位汇总','核价记录','核价策略速查'],
+      ['核价价格预设管理','核价档位汇总','核价记录'],
     );
+    await page.locator('summary').filter({hasText:'核价策略速查'}).waitFor();
     const toggleRecords = page.getByRole('button',{name:'展开核价记录',exact:true});
     assert.equal(await toggleRecords.getAttribute('aria-expanded'),'false');
     assert.equal(await page.getByLabel('搜索核价记录',{exact:true}).count(),0);
@@ -161,6 +166,7 @@ test('price review presets editor supports shared templates, store overrides, re
     await button('一键保存 T恤＋毛毯 为全店通用模板').waitFor({state:'hidden'});
 
     await page.getByLabel('店铺',{exact:true}).selectOption('111');
+    await presetFold.click();
     await field('活动折扣').fill('0.7325');
     await editor.getByText('¥70.99',{exact:true}).waitFor();
     assert.equal(await field('活动价格 1').inputValue(),'');

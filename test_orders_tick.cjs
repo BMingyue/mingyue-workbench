@@ -80,7 +80,11 @@ function harness(options={}) {
       return {ok:true,json:async()=>({mall_id:'123',...result})};
     },
     wbEnqueue:async message=>{uploaded.push(plain(message));return true;},
-    wbFlush:async()=>{flushed.push(uploaded.length);return {pending:options.pending||0};},
+    wbFlush:async focus=>{
+      flushed.push(uploaded.length);
+      if(options.flush)return options.flush(plain(focus));
+      return {pending:options.pending||0};
+    },
   });
   vm.runInContext(engine+'\n'+auto,context);
   const identity = {current_mall_id:'123',store_name:'shop'};
@@ -108,6 +112,32 @@ test('deadline-only refresh bypasses price and order-day caches, obeys schedule 
   const cancelled=harness({listResult:{poolTotals},onOrders:({cancel})=>cancel()});
   assert.ok((await cancelled.tick({kind:'order_deadlines'})).error);
   assert.equal(cancelled.uploaded.length,0);
+});
+
+test('deadline receipts remain successful with unrelated products and flow in the outbox',async()=>{
+  const poolTotals={'0:2':0,'0:4':0,'1:2':0,'1:4':0};
+  const h=harness({listResult:{poolTotals},flush:focus=>{
+    assert.deepEqual(focus,{focusPath:'/api/client/order-deadlines',focusMall:'123'});
+    return {pending:4,focusPending:0,last_error:'signal timed out'};
+  }});
+  const result=await h.tick({kind:'order_deadlines'});
+  assert.equal(result.finishedAt,now,result.error);
+  assert.equal(h.storage['workbench.auto.v1'].scopes['deadlines:123'].updatedAt,now);
+});
+
+test('failed order chunk stops range completion but a separate deadline scan still gets acknowledged',async()=>{
+  const poolTotals={'0:2':0,'0:4':0,'1:2':0,'1:4':0};
+  const rows=Array.from({length:501},(_,index)=>({...order(index),money:2}));
+  const h=harness({
+    coverage:{order_deadlines:true},listResult:{poolTotals},
+    rows:request=>request.deadlinesOnly?[]:rows,
+    flush:({focusPath})=>({pending:1,focusPending:focusPath==='/api/client/orders/upload'?1:0}),
+  });
+  const result=await h.tick({kind:'full_sync'});
+  assert.match(result.error,/订单已缓存在扩展，待补传 1 批.*已核对时效 0 单/);
+  assert.deepEqual(h.uploaded.map(item=>item.path),['/api/client/orders/upload','/api/client/order-deadlines']);
+  assert.equal(h.uploaded[0].body.complete,false);
+  assert.equal(h.storage['workbench.auto.v1'].scopes['deadlines:123'].updatedAt,now);
 });
 
 test('default coverage uses seven Beijing dates and an empty result opens no seller tab',async()=>{

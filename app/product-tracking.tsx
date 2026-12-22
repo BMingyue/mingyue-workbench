@@ -1,4 +1,7 @@
 'use client';
+import {OrderSharePanel} from './order-share-panel';
+import {trackingCategory as categoryOf} from './order-share';
+import {Fold} from './task-controls';
 
 import {batchSearchHint, batchSearchPlaceholder, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery, skuSearchFields} from './batch-search';
 import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
@@ -26,7 +29,6 @@ type TrackingDates = {startDate: string; endDate: string};
 const dayMs = 86_400_000;
 const beijingDate = (offset: number, now: number) => new Date(now + 8 * 3600_000 + offset * dayMs).toISOString().slice(0, 10);
 const sourceLabels: Record<string, string> = {site_join: '加站日', product_create: '创建日', activity_history: '最早活动日'};
-const categoryOf = (p: TrackingProduct) => p.matchedPresetName || p.categoryName || p.platformCategoryName || '未分类';
 const rowKey = (p: TrackingProduct) => p.spuId;
 const copyFields = [{label: 'SPU', value: rowKey}, {label: 'SKC', value: (p: TrackingProduct) => p.skcIds}];
 const columns = [...copyFields, {label: '类目', value: categoryOf}, {label: '生命周期', value: (p: TrackingProduct) => p.trackingStageLabel}];
@@ -79,7 +81,8 @@ const rules: {key: keyof TrackingSettings; label: string; min: number; max: numb
   {key: 'hot_peak_day_orders', label: '爆品单日峰值订单数', min: 1, max: 5000},
   {key: 'decline_drop_pct', label: '下跌预警跌幅（%）', min: 10, max: 90},
   {key: 'decline_min_baseline', label: '下跌检测最低日均基数', min: 0.5, max: 500, step: 'any'},
-  {key: 'low_stock_threshold', label: '低库存阈值（件）', min: 1, max: 500},
+  {key: 'low_stock_threshold', label: '店铺可售低库存阈值（件）', min: 1, max: 500},
+  {key: 'activity_low_stock_threshold', label: '已出单活动低库存阈值（件）', min: 1, max: 500},
 ];
 function RuleSettings({mall, settings, onSaved}: {mall: string; settings: TrackingSettings; onSaved: () => void}) {
   const [busy, setBusy] = useState(false);
@@ -99,7 +102,8 @@ function RuleSettings({mall, settings, onSaved}: {mall: string; settings: Tracki
   return <details className="tracking-rules"><summary>规则与阈值设置</summary>
     <form onSubmit={save} key={JSON.stringify(settings)}>
       {rules.map(rule => <label key={rule.key}>{rule.label}
-        <input name={rule.key} type="number" defaultValue={settings[rule.key]} disabled={busy} required min={rule.min} max={rule.max} step={rule.step || 1}/>
+        <input name={rule.key} type="number" defaultValue={settings[rule.key] ?? (rule.key === 'activity_low_stock_threshold' ? 10 : undefined)}
+          disabled={busy} required min={rule.min} max={rule.max} step={rule.step || 1}/>
       </label>)}
       <Button type="submit" disabled={busy}>{busy ? '保存中…' : '保存规则'}</Button>
     </form>
@@ -124,20 +128,26 @@ function OrderCollection({mall, clientId, onUpdated}: {mall: string; clientId?: 
   const completed = orders.find(c => c.status === 'finished' || c.status === 'partial' &&
     (c.kind === 'orders' || c.progress_state?.stages?.some((stage: Record<string, any>) =>
       stage.key === 'orders' && stage.status === 'finished')));
-  const completeId = completed?.id || '';
+  const flowCompleted = shopCommands.find(command =>
+    command.kind === 'flow' && command.status === 'finished' ||
+    ['finished', 'partial'].includes(command.status) && command.progress_state?.stages?.some(
+      (stage: Record<string, any>) => stage.key === 'flow' && stage.status === 'finished'));
+  const completeId = [completed?.id, flowCompleted?.id].filter(Boolean).join('|');
   const lastComplete = useRef(completeId);
   useEffect(() => {
     if (completeId && lastComplete.current !== completeId) onUpdated();
     lastComplete.current = completeId;
   }, [completeId, onUpdated]);
 
-  async function collect(days: number) {
+  async function collect(days: number | 'payment') {
     setSubmitting(true);
     const now = Date.now();
     try {
       const result = await post<NonNullable<typeof submitted>>('/api/collector/collect-now', {
-        mall_id: mall, ...(clientId ? {client_id: clientId} : {}), task_type: 'orders',
-        start_date: beijingDate(1 - days, now), end_date: beijingDate(0, now),
+        mall_id: mall, ...(clientId ? {client_id: clientId} : {}),
+        ...(days === 'payment' ? {task_type: 'full_sync', stages: ['flow', 'orders']} : {
+          task_type: 'orders', start_date: beijingDate(1 - days, now), end_date: beijingDate(0, now),
+        }),
       });
       setSubmitted(result);
       wakeCollector();
@@ -148,11 +158,18 @@ function OrderCollection({mall, clientId, onUpdated}: {mall: string; clientId?: 
   }
   return <section aria-label="订单与出单价同步" className="tracking-collection">
     <div className="tracking-actions">
+      <Button size="sm" disabled={submitting || shopCommands.some(c => !c.scheduled && isCollecting(c))}
+        title="同步本店流量报表和订单明细" onClick={() => collect('payment')}>同步支付与订单</Button>
       <FullCollectionButton mall={mall} clientId={clientId} disabled={submitting}/>
-      {[7, 30, 60, 90].map(days => <Button key={days} variant="outline" size="sm"
-        disabled={submitting || Boolean(task && isCollecting(task))} onClick={() => collect(days)}>
-        {days === 7 ? '同步近7日订单与出单价' : '补采近' + days + '天'}
-      </Button>)}
+      <Button variant="outline" size="sm" disabled={submitting || Boolean(task && isCollecting(task))}
+        onClick={() => collect(7)}>同步近7日订单与出单价</Button>
+      <details className="order-history-actions">
+        <summary>补采历史订单</summary>
+        {[30, 60, 90].map(days => <Button key={days} variant="outline" size="sm"
+          disabled={submitting || Boolean(task && isCollecting(task))} onClick={() => collect(days)}>
+          补采近{days}天
+        </Button>)}
+      </details>
     </div>
     {submitted && !submittedTask && <small role="status">{submitted.message || '已提交，正在读取采集进度…'}</small>}
     {submittedTask && !includesOrders(submittedTask) && <small role="status">本店已有其他采集任务，完成后可再次提交订单采集。</small>}
@@ -300,7 +317,8 @@ function ProductRow({product: p, selected, toggle, onMark, open, threshold}: Row
         <small>{average == null ? '最新均价 ' + money(p.latestOrderPrice) : '区间均价 ' + money(average)}</small></div>
       <div><Sparkline product={p}/><small>近14天出单趋势</small></div>
       <div><span>最低可售库存 {p.minAvailableStock ?? '—'}</span>
-        {(p.hasLowStock || p.hasLowActivityStock) && <small className="track-stock-low">{[p.hasLowStock && '店铺', p.hasLowActivityStock && '活动'].filter(Boolean).join(' / ')}库存 &lt; {p.stockThreshold ?? threshold}</small>}
+        {p.hasLowStock && <small className="track-stock-low">店铺库存 &lt; {p.stockThreshold ?? threshold}</small>}
+        {p.hasLowActivityStock && <small className="track-stock-low">活动库存 &lt; {p.activityStockThreshold ?? p.stockThreshold ?? threshold}</small>}
       </div>
     </div>
     {p.mark.note && <p className="tracking-note" title={p.mark.note}>跟进备注 · {p.mark.note}</p>}
@@ -357,6 +375,14 @@ function TrackingList({overview, pending, onDates, open, onMark}: {
         aria-pressed={view === key} onClick={() => setView(key)}>{views[key]}</Button>)}
     </div>
     <TrackingDateFilter overview={overview} pending={pending} onDates={onDates}/>
+    <div className="tracking-filters">
+      <label className="tracking-search">搜索<input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder={batchSearchPlaceholder} onPaste={event => handleBatchSearchPaste(event, search, setSearch)}/></label>{batchSearchHint(query) && <small className="panelnote" role="status">{batchSearchHint(query)}</small>}
+      <Button size="sm" variant={lowOnly ? 'default' : 'outline'} aria-pressed={lowOnly} onClick={() => setLowOnly(!lowOnly)}>仅看低库存（店铺 &lt; {overview.settings.low_stock_threshold} · 活动 &lt; {overview.settings.activity_low_stock_threshold ?? overview.settings.low_stock_threshold}）</Button>
+    </div>
+    <Fold title="排序与分类" hint={[
+      sortOptions[sort], stage ? stages[stage as TrackingStage] : '全部阶段',
+      category.values.length ? (category.mode === 'exclude' ? '排除 ' : '仅看 ') + category.values.join('、') : '全部类目',
+    ].join(' · ')}>
     <div className="tracking-sort" role="group" aria-label="排序方式">
       <span>排序方式</span>
       {(Object.keys(sortOptions) as (keyof typeof sortOptions)[]).map(key => <Button key={key} size="sm"
@@ -367,9 +393,8 @@ function TrackingList({overview, pending, onDates, open, onMark}: {
         {Object.entries(stages).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label>
       <CategorySelect label="单品类目" filter={category} onChange={setCategory} allLabel="全部类目"
         options={categories.map(label => ({value: label, label}))}/>
-      <label className="tracking-search">搜索<input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder={batchSearchPlaceholder} onPaste={event => handleBatchSearchPaste(event, search, setSearch)}/></label>{batchSearchHint(query) && <small className="panelnote" role="status">{batchSearchHint(query)}</small>}
-      <Button size="sm" variant={lowOnly ? 'default' : 'outline'} aria-pressed={lowOnly} onClick={() => setLowOnly(!lowOnly)}>仅看低库存（&lt; {overview.settings.low_stock_threshold}）</Button>
     </div>
+    </Fold>
     <BatchSelectionTools selection={selection} total={rows.length} label="单品追踪" columns={columns} copyFields={copyFields}/>
     {selection.pageRows.map(product => <ProductRow key={product.spuId} product={product} selected={selection.isSelected(product)}
       toggle={checked => selection.toggle(product, checked)} onMark={(patch, message) => onMark(product.spuId, patch, message)}
@@ -451,6 +476,7 @@ function ShopTracking({mall, clientId, focusSpu, onFocusConsumed}: TrackingProps
       {error && <div className="tracking-error" role="alert">{error}<Button size="sm" variant="outline" onClick={reload}>重新加载</Button></div>}
       {!overview && !error && <div className="tracking-loading" role="status" aria-label="正在读取单品追踪"><MingyueSkeleton/><MingyueSkeleton/><MingyueSkeleton/></div>}
       {overview?.mallId === mall && <Summary overview={overview}/>}
+      {overview?.mallId === mall && <OrderSharePanel overview={overview} open={setSpu} reload={reload}/>}
       <OrderCollection mall={mall} clientId={clientId} onUpdated={reload}/>
       {overview?.mallId === mall && <>
         <RuleSettings mall={mall} settings={overview.settings} onSaved={reload}/>

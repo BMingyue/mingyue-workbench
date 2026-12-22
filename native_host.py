@@ -228,7 +228,43 @@ def _run_schtasks(*args) -> bool:
         return False
 
 
-def force_restart(wait_timeout=45):
+def _supervisor_running() -> bool:
+    expected = (ROOT / 'service_supervisor.py').resolve()
+    for proc in psutil.process_iter():
+        try:
+            args = proc.cmdline()
+            if not args or len(args) < 2:
+                continue
+            if Path(proc.exe()).name.lower() not in ('python.exe', 'pythonw.exe'):
+                continue
+            script = Path(args[1])
+            if not script.is_absolute():
+                script = Path(proc.cwd()) / script
+            if script.resolve() == expected:
+                return True
+        except (psutil.Error, OSError, ValueError):
+            continue
+    return False
+
+
+def _spawn_direct_services():
+    pyw = str(_pythonw())
+    _spawn_detached([pyw, str(ROOT / 'backend.py')], 'backend.log')
+
+    node = _node_exe()
+    if PORTABLE and WEB_SERVER.is_file():
+        _spawn_detached([pyw, str(WEB_SERVER)], 'frontend.log')
+    elif node is not None and VINEXT.is_file():
+        env = os.environ.copy()
+        env['PATH'] = str(node.parent) + os.pathsep + env.get('PATH', '')
+        _spawn_detached([str(node), str(VINEXT), 'dev'], 'frontend.log', env=env)
+
+    time.sleep(1.5)
+    if (ROOT / 'service_supervisor.py').is_file():
+        _spawn_detached([pyw, str(ROOT / 'service_supervisor.py')], 'supervisor.log')
+
+
+def force_restart(wait_timeout=45, task_verify_timeout=4.0):
     _log('force_restart requested')
     use_task = _has_matching_scheduled_supervisor()
     if use_task:
@@ -238,25 +274,27 @@ def force_restart(wait_timeout=45):
     time.sleep(0.6)
 
     started_via_task = False
+    fallback_direct = False
     if use_task:
         started_via_task = _run_schtasks('/Run', '/TN', SUPERVISOR_TASK)
         _log(f'scheduled task start: {started_via_task}')
 
-    if not started_via_task:
-        pyw = str(_pythonw())
-        _spawn_detached([pyw, str(ROOT / 'backend.py')], 'backend.log')
-
-        node = _node_exe()
-        if PORTABLE and WEB_SERVER.is_file():
-            _spawn_detached([pyw, str(WEB_SERVER)], 'frontend.log')
-        elif node is not None and VINEXT.is_file():
-            env = os.environ.copy()
-            env['PATH'] = str(node.parent) + os.pathsep + env.get('PATH', '')
-            _spawn_detached([str(node), str(VINEXT), 'dev'], 'frontend.log', env=env)
-
-        time.sleep(1.5)
-        if (ROOT / 'service_supervisor.py').is_file():
-            _spawn_detached([pyw, str(ROOT / 'service_supervisor.py')], 'supervisor.log')
+    if started_via_task:
+        verify_deadline = time.monotonic() + max(0.0, float(task_verify_timeout))
+        task_alive = False
+        while True:
+            if _supervisor_running() or _probe_backend(timeout=0.6):
+                task_alive = True
+                break
+            if time.monotonic() >= verify_deadline:
+                break
+            time.sleep(0.4)
+        if not task_alive:
+            _log('scheduled task did not launch supervisor; falling back to direct spawn')
+            fallback_direct = True
+            _spawn_direct_services()
+    else:
+        _spawn_direct_services()
 
     deadline = time.monotonic() + wait_timeout
     backend_info = None
@@ -279,13 +317,18 @@ def force_restart(wait_timeout=45):
         if (backend_info or frontend_ok)
         else '重启已下发，但端口仍在恢复中，请查看 data/backend.log 或 frontend.log'
     )
-    _log(f'force_restart finished ok={ok} backend={bool(backend_info)} frontend={frontend_ok} via_task={started_via_task}')
+    _log(
+        f'force_restart finished ok={ok} backend={bool(backend_info)} '
+        f'frontend={frontend_ok} via_task={started_via_task} fallback_direct={fallback_direct}'
+    )
     return {
         'ok': ok,
         'backend_online': bool(backend_info),
         'frontend_online': frontend_ok,
         'version': version,
         'message': msg,
+        'error': '' if ok else msg,
+        'fallback_direct': fallback_direct,
     }
 
 

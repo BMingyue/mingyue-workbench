@@ -40,11 +40,19 @@ FIELDS={
                  'trafficAttention','flowLimitStatus','trafficAttentionSource','trafficAttentionLabel','fluxListed','fluxFallbackChecked','dailyFlow','realtimeFlow',*SITE_JOIN_FIELDS],
 }
 
+_PRIVATE_KEY = re.compile(r'phone|password|cookie|token|authorization|requestheaders|anti.content', re.I)
+# Precheck only schema constants. Never cache arbitrary client keys or values.
+_PUBLIC_FIELDS = frozenset(key for fields in FIELDS.values() for key in fields if not _PRIVATE_KEY.search(key))
+_CONTROL_CHAR = re.compile(r'[\x00-\x1f]')
+
+
 def sanitize(value,depth=0):
  if depth>30:raise ValueError('数据嵌套过深')
  if isinstance(value,float) and not math.isfinite(value):raise ValueError('数据包含无效数字')
  if isinstance(value,list):return [sanitize(v,depth+1) for v in value]
- if isinstance(value,dict):return {k:sanitize(v,depth+1) for k,v in value.items() if not re.search(r'phone|password|cookie|token|authorization|requestheaders|anti.content',k,re.I)}
+ if isinstance(value,dict):
+  return {key: sanitize(item, depth+1) for key, item in value.items()
+          if key in _PUBLIC_FIELDS or not _PRIVATE_KEY.search(key)}
  return value
 
 def timestamp(value):
@@ -104,7 +112,7 @@ def validate_product_flow(flow):
         raise ValueError('单品流量统计日期无效')
 
 
-def save_product_flows(db, mall, rows, observed):
+def product_flow_rows(mall, rows, observed):
     capture_day = datetime.fromisoformat(observed).astimezone(CHINA).date()
     observations = []
     for row in rows:
@@ -114,6 +122,14 @@ def save_product_flows(db, mall, rows, observed):
                 continue
             day = flow.get('statDate') or (capture_day - timedelta(days=dimension)).isoformat()
             observations.append((mall, str(row['spuId']), day, dimension, json.dumps(flow), observed))
+    return observations
+
+
+def save_product_flows(db, mall, rows, observed):
+    _write_product_flows(db, product_flow_rows(mall, rows, observed))
+
+
+def _write_product_flows(db, observations):
     # Closed calendar days are immutable. Realtime samples can advance
     # within the open Beijing day. A daily report has its own dimension.
     today = datetime.now(CHINA).date().isoformat()
@@ -166,12 +182,12 @@ def key_for(kind,row):
   created_date,created_time=row.get('productCreatedDate'),row.get('productCreatedTime')
   if created_date not in (None,'') and parse_site_join_date(created_date) is None:raise ValueError('商品创建日期格式无效')
   if created_time not in (None,'') and not valid_site_join_time(created_time):raise ValueError('商品创建时间格式无效')
-  if 'title' in row and (not isinstance(row['title'],str) or len(row['title'])>500 or any(ord(c)<32 for c in row['title'])):
+  if 'title' in row and (not isinstance(row['title'],str) or len(row['title'])>500 or _CONTROL_CHAR.search(row['title'])):
    raise ValueError('商品标题格式无效')
   for field in ('categoryId','categoryName','categorySource'):
-   if field in row and (not isinstance(row[field],str) or len(row[field])>200 or any(ord(c)<32 for c in row[field])):raise ValueError('商品类目字段无效：'+field)
+   if field in row and (not isinstance(row[field],str) or len(row[field])>200 or _CONTROL_CHAR.search(row[field])):raise ValueError('商品类目字段无效：'+field)
   for field in ('categoryPath','categoryIds'):
-   if field in row and (not isinstance(row[field],list) or len(row[field])>30 or any(not isinstance(value,str) or not value.strip() or len(value)>200 or any(ord(c)<32 for c in value) for value in row[field])):raise ValueError('商品类目路径无效：'+field)
+   if field in row and (not isinstance(row[field],list) or len(row[field])>30 or any(not isinstance(value,str) or not value.strip() or len(value)>200 or _CONTROL_CHAR.search(value) for value in row[field])):raise ValueError('商品类目路径无效：'+field)
   if row.get('categoryId') and not re.fullmatch(r'\d{1,40}',row['categoryId']):raise ValueError('商品类目标识无效')
   if any(not re.fullmatch(r'\d{1,40}',value) for value in row.get('categoryIds',[])):raise ValueError('商品类目路径标识无效')
  if kind=='accelerators':
@@ -229,6 +245,11 @@ ARCHIVE_MALL_SQL = "CASE WHEN json_valid(body) THEN trim(CAST(json_extract(body,
 RECEIPT_MALL_SQL = "CAST(json_extract(payload,'$.mall_id') AS TEXT)"
 RECEIPT_DATASET_SQL = "json_extract(payload,'$.dataset')"
 TIME_RETAINED_PATHS = ('/api/client/flow-overviews', '/api/client/daily-audits', '/api/client/ads/save')
+ARCHIVE_COUNTS = {
+    '/api/client/shop-alerts': 1,
+    '/api/client/products/upload': 5,
+    '/api/client/products/activities/upload': 5,
+}
 
 
 def archive_candidates(path, cutoff, mall=None):
@@ -242,7 +263,7 @@ def archive_candidates(path, cutoff, mall=None):
         upper_bound = datetime.fromisoformat(cutoff) + timedelta(days=1)
         params = (path, upper_bound.date().isoformat() + 'T23:59:59', cutoff)
     else:
-        keep = 1 if path == '/api/client/shop-alerts' else 10
+        keep = ARCHIVE_COUNTS.get(path, 10)
         if mall is None:
             candidates = f"""SELECT archive_rowid FROM (
                 SELECT rowid AS archive_rowid, {ARCHIVE_MALL_SQL} AS shop,
@@ -258,7 +279,7 @@ def archive_candidates(path, cutoff, mall=None):
                 ORDER BY observed_at DESC, id DESC LIMIT -1 OFFSET ?"""
             params = (path, mall, keep)
     # Filter *after* ranking. A protected old batch is additional to the
-    # most recent ten. Some legacy IDs occur at multiple observation times.
+    # most recent batches. Some legacy IDs occur at multiple observation times.
     return (f"""SELECT archive.rowid FROM collector_payloads AS archive
                 WHERE archive.rowid IN ({candidates})
                 AND NOT EXISTS (SELECT 1 FROM collector_snapshots AS snapshot
@@ -272,6 +293,18 @@ def prune_archive(db, path, mall):
     for source in paths:
         query, params = archive_candidates(source, cutoff, mall)
         db.execute(f'DELETE FROM collector_payloads WHERE rowid IN ({query})', params)
+    # Retain the current audit evidence even for dormant shops. Limit each
+    # cleanup so upgrading an old database cannot monopolize the writer.
+    db.execute(f"""DELETE FROM collector_receipts WHERE rowid IN (
+        SELECT r.rowid FROM collector_receipts r
+        WHERE r.observed_at < :cutoff
+          AND julianday(coalesce(json_extract(r.payload,'$.received_at'),r.observed_at)) < julianday(:cutoff)
+          AND NOT EXISTS (SELECT 1 FROM collector_snapshots WHERE batch_id=r.id)
+          AND r.id <> (SELECT id FROM collector_receipts
+              WHERE {RECEIPT_MALL_SQL}=CAST(json_extract(r.payload,'$.mall_id') AS TEXT)
+                AND {RECEIPT_DATASET_SQL}=json_extract(r.payload,'$.dataset')
+              ORDER BY observed_at DESC,id DESC LIMIT 1)
+        ORDER BY r.observed_at LIMIT 16)""", {'cutoff': cutoff})
 
 
 def init_traffic_attention_events(db):
@@ -349,6 +382,8 @@ def init(db):
 def _init(db):
  db.executescript('''CREATE TABLE IF NOT EXISTS collector_records(dataset TEXT,mall_id TEXT,item_key TEXT,payload TEXT,captured TEXT,PRIMARY KEY(dataset,mall_id,item_key));
  CREATE TABLE IF NOT EXISTS collector_receipts(id TEXT PRIMARY KEY,observed_at TEXT,payload TEXT);
+ CREATE TABLE IF NOT EXISTS collector_revisions(
+   scope TEXT NOT NULL,dataset TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(scope,dataset));
  CREATE TABLE IF NOT EXISTS collector_payloads(id TEXT,observed_at TEXT,source_path TEXT,body TEXT,PRIMARY KEY(id,observed_at));
  CREATE TABLE IF NOT EXISTS collector_shops(mall_id TEXT PRIMARY KEY,name TEXT,captured TEXT);
  CREATE TABLE IF NOT EXISTS collector_snapshots(dataset TEXT,mall_id TEXT,batch_id TEXT,captured TEXT,row_count INTEGER,source_total INTEGER,payload TEXT,PRIMARY KEY(dataset,mall_id));
@@ -475,9 +510,15 @@ def _current_count(db, kind, mall):
  return db.execute("SELECT COUNT(*)" + selection, params).fetchone()[0]
 
 
-def record_attempt(connect,status,message):
- with connect() as db:
-  db.execute("INSERT OR REPLACE INTO settings VALUES('collector_last_attempt',?)",(json.dumps({'at':datetime.now(timezone.utc).isoformat(),'status':status,'message':str(message)[:240]},ensure_ascii=False),))
+def _record_attempt(db, status, message):
+    payload = {'at': datetime.now(timezone.utc).isoformat(), 'status': status, 'message': str(message)[:240]}
+    db.execute("INSERT OR REPLACE INTO settings VALUES('collector_last_attempt',?)",
+               (json.dumps(payload, ensure_ascii=False),))
+
+
+def record_attempt(connect, status, message):
+    with connect() as db:
+        _record_attempt(db, status, message)
 
 
 def existing_records(db, kind, mall, keys):
@@ -531,7 +572,7 @@ def validate_deadlines(body, mall, observed):
     body['crawl_result'] = {'complete': True, 'pools': counts, 'total': len(identities)}
 
 
-def ingest(envelope,connect):
+def ingest(envelope,connect,*,record_attempt=False):
  if not isinstance(envelope,dict) or envelope.get('path') not in PATHS:raise ValueError('不支持的采集结果类型')
  cid=envelope.get('id','')
  if not isinstance(cid,str) or not re.fullmatch('[a-f0-9]{64}',cid):raise ValueError('本地同步批次 ID 无效')
@@ -590,16 +631,31 @@ def ingest(envelope,connect):
  is_complete=kind=='order_deadlines' or complete_snapshot(kind,list(normalized.values()),source_meta)
  if kind=='activities' and source_meta.get('enrollment_scope')=='current' and not is_complete:raise ValueError('当前活动筛选或分页未确认完整，保留上次状态')
  receipt={'id':cid,'fingerprint':fingerprint,'dataset':kind,'label':LABELS[kind],'mall_id':mall,'shop':str(body.get('store_name',''))[:200], 'browser':str(body.get('collector_browser',''))[:40],'client_id':str(body.get('collector_client_id',''))[:80],'observed_at':observed,'rows':len(normalized),'source_path':envelope['path'],'start_date':body.get('start_date'),'end_date':body.get('end_date'),'coverage':'完整当前快照' if is_complete else '采集器本批结果，未确认全量','source_meta':source_meta,'source_total':body.get('total_count')}
+ body_json = json.dumps(body, ensure_ascii=False, allow_nan=False)
+ meta_json = json.dumps(source_meta, ensure_ascii=False)
+ encoded = {key: json.dumps(row, ensure_ascii=False) for key, row in normalized.items()}
+ flows = product_flow_rows(mall, normalized.values(), observed) if kind == 'accelerators' else []
+ receipt['received_at'] = datetime.now(timezone.utc).isoformat()
+ receipt['empty_flow_rows'] = sum(empty_flow(r) for r in normalized.values()) if kind == 'flow' else 0
  with connect() as db:
   # Serialize duplicate detection, the stale comparison, snapshot promotion
   # and pruning with concurrent uploads of the same shop or batch.
-  if not db.in_transaction:db.execute('BEGIN IMMEDIATE')
+  if not db.in_transaction:
+   # Limit extra page-cache capacity to bulk writer connections. Avoid
+   # spilling dirty pages repeatedly while replacing snapshot membership.
+   if len(body_json) >= 500 * 1024:
+    db.execute('PRAGMA cache_size=-8192')
+   db.execute('BEGIN IMMEDIATE')
   old=db.execute('SELECT observed_at,payload FROM collector_receipts WHERE id=?',(cid,)).fetchone()
   if old and json.loads(old['payload']).get('fingerprint')!=fingerprint:raise ValueError('同一同步批次 ID 对应了不同数据')
-  if old and old['observed_at']==observed:return {**json.loads(old['payload']),'duplicate':True}
-  db.execute('INSERT OR IGNORE INTO collector_payloads VALUES(?,?,?,?)',(cid,observed,envelope['path'],json.dumps(body,ensure_ascii=False,allow_nan=False)))
+  if old and old['observed_at']==observed:
+   duplicate = {**json.loads(old['payload']), 'duplicate': True}
+   if record_attempt:
+    _record_attempt(db, 'accepted', duplicate['message'])
+   return duplicate
+  db.execute('INSERT OR IGNORE INTO collector_payloads VALUES(?,?,?,?)',(cid,observed,envelope['path'],body_json))
   if kind=='accelerators':
-   save_product_flows(db,mall,normalized.values(),observed)
+   _write_product_flows(db, flows)
    _save_attention_events(db, ((mall, row, observed) for row in normalized.values()))
    # Missing dates in later badge reads must not erase the latest dated observation.
    db.executemany('''INSERT INTO collector_flux_site_joins VALUES(?,?,?,?,?)
@@ -614,12 +670,18 @@ def ingest(envelope,connect):
    all(row.get('status')=='unknown' and row.get('evidence') in ('not_visible','group_badge') for row in normalized.values()))
   existing=existing_records(db,kind,mall,list(normalized))
   updates=[]
+  # These two fields depend on the row inside the writer transaction.
+  # Bind the scalar patch separately instead of re-encoding the entire row.
+  recovered_prices = []
+  alert_episodes = []
   for key,row in normalized.items():
    current=existing.get(key)
    if current and current['captured']>observed:stale+=1;continue
    if kind=='orders' and current and not positive_money(row.get('money')):
     known_price=json.loads(current['payload']).get('money')
-    if positive_money(known_price):row['money']=known_price
+    if positive_money(known_price):
+     recovered_prices.append((kind, mall, key, encoded[key], str(known_price), observed))
+     continue
    if kind=='shop_alerts':
     previous=json.loads(current['payload']) if current else {}
     # A separate page without a recognized navigation cannot contradict the
@@ -632,9 +694,22 @@ def ingest(envelope,connect):
     # A clear/unknown -> attention transition is a new incident. Repeated
     # observations of the same dot preserve a local acknowledgement.
     increased=(type(row.get('count')) is int and type(previous.get('count')) is int and row['count']>previous['count'])
-    row['episodeStartedAt']=(previous.get('episodeStartedAt') or observed) if row['status']=='attention' and previous.get('status')=='attention' and not increased else observed if row['status']=='attention' else ''
-   updates.append((kind,mall,key,json.dumps(row,ensure_ascii=False),observed))
-  db.executemany('INSERT OR REPLACE INTO collector_records VALUES(?,?,?,?,?)',updates)
+    episode = ''
+    if row['status'] == 'attention':
+     continuing = previous.get('status') == 'attention' and not increased
+     episode = (previous.get('episodeStartedAt') or observed) if continuing else observed
+    alert_episodes.append((kind, mall, key, encoded[key], episode, observed))
+    continue
+   updates.append((kind,mall,key,encoded[key],observed))
+  db.executemany("""INSERT INTO collector_records VALUES(?,?,?,?,?)
+      ON CONFLICT(dataset,mall_id,item_key) DO UPDATE SET
+          payload=excluded.payload, captured=excluded.captured""", updates)
+  if recovered_prices:
+   db.executemany("""INSERT OR REPLACE INTO collector_records
+                     VALUES(?,?,?,json_set(?, '$.money', json(?)),?)""", recovered_prices)
+  if alert_episodes:
+   db.executemany("""INSERT OR REPLACE INTO collector_records
+                     VALUES(?,?,?,json_set(?, '$.episodeStartedAt', ?),?)""", alert_episodes)
   db.executemany('''INSERT INTO collector_order_days VALUES(?,?,?,?)
      ON CONFLICT(mall_id,order_date) DO UPDATE SET captured=excluded.captured,complete=excluded.complete
      WHERE excluded.captured>collector_order_days.captured
@@ -645,11 +720,10 @@ def ingest(envelope,connect):
    if not active or active['captured']<=observed:
     db.execute('DELETE FROM collector_current_items WHERE dataset=? AND mall_id=?',(kind,mall))
     db.executemany('INSERT INTO collector_current_items VALUES(?,?,?,?,?)',((kind,mall,key,cid,observed) for key in normalized))
-    db.execute('INSERT OR REPLACE INTO collector_snapshots VALUES(?,?,?,?,?,?,?)',(kind,mall,cid,observed,len(normalized),int(source_meta.get('total',0)),json.dumps(source_meta,ensure_ascii=False)))
+    db.execute('INSERT OR REPLACE INTO collector_snapshots VALUES(?,?,?,?,?,?,?)',(kind,mall,cid,observed,len(normalized),int(source_meta.get('total',0)),meta_json))
     promoted=True
   name=str(body.get('store_name','')).strip()[:200]
   if name:db.execute('INSERT INTO collector_shops VALUES(?,?,?) ON CONFLICT(mall_id) DO UPDATE SET name=excluded.name,captured=excluded.captured WHERE excluded.captured>=collector_shops.captured',(mall,name,observed))
-  receipt['empty_flow_rows']=sum(empty_flow(r) for r in normalized.values()) if kind=='flow' else 0
   receipt['stale_rows_skipped']=stale
   if kind=='shop_alerts':receipt['unrecognized_page_rows_skipped']=unrecognized_page_skipped
   receipt['current_snapshot']=promoted
@@ -657,6 +731,10 @@ def ingest(envelope,connect):
   if not old or old['observed_at']<=observed:
    db.execute('INSERT OR REPLACE INTO collector_receipts VALUES(?,?,?)',(cid,observed,json.dumps(receipt,ensure_ascii=False)))
   prune_archive(db,envelope['path'],mall)
+  db.executemany("""INSERT INTO collector_revisions VALUES(?,?,1)
+    ON CONFLICT(scope,dataset) DO UPDATE SET version=version+1""", ((mall, kind), ('*', kind)))
+  if record_attempt:
+   _record_attempt(db, 'accepted', receipt['message'])
  return receipt
 
 def empty_flow(row):

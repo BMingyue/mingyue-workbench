@@ -179,7 +179,7 @@ export default function ImageStamp() {
         event.preventDefault();
         if (!locked && options.target_path && !invalid) startScan();
       }}>
-        <label htmlFor="stamp-path">图片路径</label>
+        <label htmlFor="stamp-path">1 · 图片路径</label>
         <input id="stamp-path" value={path} disabled={locked} placeholder="粘贴本地文件夹或图片路径"
           onChange={event => {
             setPath(event.target.value);
@@ -201,7 +201,7 @@ export default function ImageStamp() {
       <div className="stamp-layout">
         <section className="stamp-card stamp-settings">
           <div className="stamp-row">
-            <label htmlFor="stamp-text">角标文案</label>
+            <label htmlFor="stamp-text">2 · 角标文案</label>
             <Button size="sm" variant="outline" disabled={locked || text === DEFAULT_TEXT}
               onClick={() => { setText(DEFAULT_TEXT); clearPreview(); }}>恢复默认</Button>
           </div>
@@ -221,7 +221,7 @@ export default function ImageStamp() {
                 </label>
                 {scope === 'prefixes' && (
                   <details>
-                    <summary>自定义文件名前缀</summary>
+                    <summary>自定义文件名前缀{prefixes !== DEFAULT_PREFIXES && ' · ' + prefixes}</summary>
                     <input aria-label="文件名前缀" value={prefixes} placeholder="用逗号分隔"
                       onChange={event => { setPrefixes(event.target.value); clearPreview(); }} />
                   </details>
@@ -235,7 +235,7 @@ export default function ImageStamp() {
             )}
           </fieldset>
           <fieldset disabled={locked || !!result}>
-            <legend>输出方式</legend>
+            <legend>3 · 输出方式</legend>
             <label>
               <input type="radio" name="stamp-output" checked={!overwrite}
                 onChange={() => { setOverwrite(false); setConfirmed(false); }} />
@@ -254,6 +254,9 @@ export default function ImageStamp() {
               </label>
             ) : <small>名称添加 _2DStamped，仅保存命中图片。</small>}
           </fieldset>
+          {preview && !result && <p className={overwrite ? 'stamp-warning' : 'panelnote'} role="status">
+            已命中 {preview.matched_count} 张 · {overwrite ? '将覆盖原图' : '将另存副本'}
+          </p>}
           <Button size="lg" disabled={locked || !preview?.matched_count || !!result || (overwrite && !confirmed)}
             onClick={run}>
             <Stamp />{busy === 'run' ? '正在打标，请留在此页…' : '一键开始打标'}

@@ -1,6 +1,9 @@
 """Local-only Temu operations data service. No credentials or merchant writes."""
 from __future__ import annotations
 import csv, io, json, math, os, re, sqlite3, subprocess, sys, threading, uuid, secrets
+import gzip
+import zlib
+import dashboard_cache
 import merchant
 import collector
 import operations
@@ -131,12 +134,28 @@ def _finite_number(raw):
  return number
 
 
-def read_json_object(stream, size):
- if not size:
+class BodyTooLarge(ValueError):
+ pass
+
+
+def read_json_object(stream, size, encoding='identity'):
+ if size > MAX_REQUEST_BYTES:
+  raise BodyTooLarge('请求过大')
+ if not size and encoding == 'identity':
   return {}
  data = stream.read(size)
  if len(data) != size:
   raise ValueError('请求内容不完整')
+ if encoding == 'gzip':
+  decoder = zlib.decompressobj(zlib.MAX_WBITS + 16)
+  try:
+   data = decoder.decompress(data, MAX_REQUEST_BYTES + 1)
+  except zlib.error:
+   raise ValueError('gzip 请求格式无效') from None
+  if len(data) > MAX_REQUEST_BYTES:
+   raise BodyTooLarge('解压后请求过大')
+  if not decoder.eof or decoder.unused_data:
+   raise ValueError('gzip 请求不完整或包含多余数据')
  try:
   body = json.loads(data, parse_constant=_finite_number, parse_float=_finite_number)
  except RecursionError:
@@ -148,6 +167,10 @@ def read_json_object(stream, size):
 
 def _json_bytes(value):
  return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
+
+
+HEALTH_RESPONSE = _json_bytes({'ok': True, 'service': 'temu-workbench', 'instance_id': INSTANCE_ID,
+                               'request_gzip': True, **health_identity()})
 
 
 def encode_response(value):
@@ -177,6 +200,22 @@ def encode_response(value):
  return output.getvalue()
 
 
+def accepts_gzip(headers):
+ choices = {}
+ for item in ','.join(headers.get_all('Accept-Encoding', [])).lower().split(','):
+  name, _, params = item.strip().partition(';')
+  try:
+   quality = float(params.strip().removeprefix('q=')) if params else 1
+  except ValueError:
+   quality = 0
+  choices[name.strip()] = 0 < quality <= 1
+ return choices.get('gzip', choices.get('*', False))
+
+
+def compress_response(data):
+ return gzip.compress(data, compresslevel=3, mtime=0) if len(data) > 1024 else None
+
+
 class DashboardRevisions:
  """Keep small revision markers, never product data or response bodies."""
 
@@ -197,35 +236,39 @@ class DashboardRevisions:
   with self.lock:
    self._reset()
 
- def _version(self):
-  # SQLite data_version values are comparable only on the same connection.
-  # This observer never writes or holds an open transaction between polls.
-  path = (DATA / 'workbench.sqlite3').resolve()
+ def _version(self, scope):
+  path = DATA / 'workbench.sqlite3'
   try:
-   identity = (path, path.stat().st_ino)
+   identity = (str(path.absolute()), path.stat().st_ino)
    if self.database != identity:
     self._reset()
     self.observer = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True,
                                     check_same_thread=False, timeout=0.1, cached_statements=4)
     self.observer.execute('PRAGMA cache_size=-128')
     self.database = identity
-   return self.observer.execute('PRAGMA data_version').fetchone()[0]
+   path, mall = scope[:2]
+   datasets = dashboard_cache.PRODUCT_DATASETS
+   if path.startswith('/api/patrol/'):
+    datasets = dashboard_cache.PATROL_DATASETS
+   elif path == '/api/tracking/overview':
+    datasets = dashboard_cache.TRACKING_DATASETS
+   return dashboard_cache.revision(self.observer, mall, datasets)
   except (OSError, sqlite3.Error):
    self._reset()
    return None
 
  def check(self, scope, token, now):
   with self.lock:
-   version = self._version()
+   version = self._version(scope)
    marker = self.markers.get(token)
    unchanged = bool(marker and marker[0] == scope and marker[1] == version
                     and marker[2] <= now < marker[3])
-   return (self.observer, version), unchanged
+   return (self.database, version), unchanged
 
  def remember(self, scope, before, refresh):
   with self.lock:
-   version = self._version()
-   if version is None or before != (self.observer, version) or refresh.until <= refresh.now:
+   version = self._version(scope)
+   if version is None or before != (self.database, version) or refresh.until <= refresh.now:
     return None
    if len(self.markers) >= 32:
     self.markers.pop(next(iter(self.markers)))
@@ -252,6 +295,8 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
   # Keep health checks and extension heartbeats responsive during bulk imports.
   self.large_uploads = threading.BoundedSemaphore(2)
   self.revisions = DashboardRevisions()
+  self.responses = dashboard_cache.BoundedCache()
+  self.views = dashboard_cache.BoundedCache()
   super().__init__(server_address, request_handler_class)
 
  def server_close(self):
@@ -294,13 +339,30 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
   finally:
    self.worker_slots.release()
 
+_wal_lock = threading.Lock()
+_wal_database = None
+
+
 @contextmanager
 def connect():
- DATA.mkdir(parents=True, exist_ok=True)
- db = sqlite3.connect(DATA / 'workbench.sqlite3', timeout=20)
- db.row_factory = sqlite3.Row
- db.execute('PRAGMA journal_mode=WAL')
+ global _wal_database
+ path = DATA / 'workbench.sqlite3'
+ if not DATA.exists():
+  DATA.mkdir(parents=True, exist_ok=True)
+ db = sqlite3.connect(path, timeout=15)
  try:
+  db.row_factory = sqlite3.Row
+  db.execute('PRAGMA busy_timeout=15000')
+  with _wal_lock:
+   identity = (path.absolute(), path.stat().st_ino)
+   if identity != _wal_database:
+    if db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() == 'wal':
+     _wal_database = identity
+  # Unlike journal_mode, synchronous is local to each SQLite connection.
+  db.execute('PRAGMA synchronous=NORMAL')
+  # A single catalog refresh can exceed the default 1000 pages. Amortize
+  # checkpoints across batches (about 16 MiB at the standard 4 KiB page size).
+  db.execute('PRAGMA wal_autocheckpoint=4096')
   with db:
    yield db
  finally:
@@ -328,6 +390,7 @@ def init():
   activity_jobs.init(db)
   price_review.init(db)
   activity_enrollment.init(db)
+  dashboard_cache.install_triggers(db)
  token_file=DATA/'bridge-token'
  if not token_file.exists(): token_file.write_text(secrets.token_urlsafe(32),encoding='utf-8')
 
@@ -589,7 +652,7 @@ class Handler(BaseHTTPRequestHandler):
   if self.path not in ['/api/health','/api/bridge/capture','/api/bridge/collector','/api/bridge/activity-evidence','/api/bridge/coverage','/api/bridge/gpt/bootstrap','/api/bridge/collector-control','/api/bridge/collector-accelerator-request','/api/bridge/activity-enrollment','/api/bridge/force-restart',*ORDER_BRIDGE_PATHS] or not self.bridge_bootstrap_allowed(): return self.reply({'error':'来源不受支持'},403)
   self.send_response(204)
   self.send_header('Access-Control-Allow-Methods','GET, POST')
-  self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type')
+  self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type, Content-Encoding')
   self.end_headers()
  def log_message(self,*args): pass
  def reply(self,value,status=200,*,revision=None):
@@ -599,18 +662,33 @@ class Handler(BaseHTTPRequestHandler):
   fallback=ascii_filename if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}',ascii_filename or '') else 'download.xlsx'
   disposition=f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(filename,safe="")}'
   return self._reply_data(data,content_type,200,disposition)
- def _reply_data(self,data,content_type,status,disposition=None,*,revision=None):
+ def _reply_data(self,data,content_type,status,disposition=None,*,revision=None,compressed=None,etag=None):
   try:
+   # Parsing and the write transaction have completed. A slow reader should
+   # never occupy an upload slot after another client receives the receipt.
+   self._release_upload()
+   is_json = content_type.startswith('application/json')
+   use_gzip = is_json and len(data) > 1024 and accepts_gzip(self.headers)
+   if use_gzip:
+    data = compressed or compress_response(data)
    self.send_response(status)
    self.send_header('Content-Type',content_type)
+   if is_json:
+    self.send_header('Vary','Accept-Encoding')
+   if use_gzip:
+    self.send_header('Content-Encoding','gzip')
+   if etag:
+    self.send_header('ETag', etag)
    if revision:
     self.send_header('X-Workbench-Revision', revision)
    self.send_header('Cache-Control','no-store')
    self.send_header('Connection','close')
-   self.send_header('Content-Length',str(len(data)))
+   if status not in (204,304):
+    self.send_header('Content-Length',str(len(data)))
    if disposition:self.send_header('Content-Disposition',disposition)
    self.end_headers()
-   self.wfile.write(data)
+   if data:
+    self.wfile.write(data)
    self.close_connection=True
   except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
    # Page navigation can cancel polling after the database operation committed.
@@ -626,27 +704,50 @@ class Handler(BaseHTTPRequestHandler):
    self.close_connection=True
   except Exception as error:
    return self.reply({'error':'本地读取失败：'+str(error)},500)
+ def _collector_control(self):
+  etag, raw = collector_control.response(DATA)
+  media = 'application/json; charset=utf-8'
+  tags = self.headers.get('If-None-Match', '').split(',')
+  if any(tag.strip().removeprefix('W/') in (etag, '*') for tag in tags):
+   return self._reply_data(b'', media, 304, etag=etag)
+  packed = None
+  if len(raw) > 1024 and accepts_gzip(self.headers):
+   packed = self.server.responses.get(('control', etag),
+                                     lambda: dashboard_cache.Entry(compress_response(raw))).value
+  return self._reply_data(raw, media, 200, compressed=packed, etag=etag)
+
  def _dashboard(self, url, read):
-  mall = parse_qs(url.query).get('mall_id', [''])[0]
+  params = parse_qs(url.query, keep_blank_values=True)
+  mall = params.pop('mall_id', [''])[0].strip()
+  scope = (url.path, mall)
+  if params:
+   scope += (tuple(sorted((k, tuple(v)) for k, v in params.items())),)
   token = self.headers.get('X-Workbench-Revision')
+  media = 'application/json; charset=utf-8'
   try:
-   if not token:
-    return self.reply(read(connect, mall))
-   scope = (url.path, mall)
    now = datetime.now(timezone.utc)
    revisions = self.server.revisions
    before, unchanged = revisions.check(scope, token, now)
    if unchanged:
-    self.send_response(204)
-    self.send_header('Cache-Control', 'no-store')
-    self.send_header('Connection', 'close')
-    self.end_headers()
-    self.close_connection = True
-    return
-   refresh = product_operations.RefreshWindow(now)
-   value = read(connect, mall, now=now, refresh=refresh)
-   revision = revisions.remember(scope, before, refresh)
-   return self.reply(value, revision=revision)
+    return self._reply_data(b'', media, 204)
+   if before[1] is None:
+    return self.reply(read(connect, mall))
+
+   def build():
+    views = dashboard_cache.ViewCache(self.server.views, before[0], encode_response)
+    refresh = product_operations.RefreshWindow(now, views)
+    if url.path == '/api/features/product-status':
+     raw = product_operations.dashboard_view(connect, mall, now, refresh, encoded=True)
+    else:
+     raw = encode_response(read(connect, mall, now=now, refresh=refresh))
+    packed = compress_response(raw)
+    revision = revisions.remember(scope, before, refresh)
+    # A concurrent commit makes the in-flight read unsuitable for reuse.
+    return dashboard_cache.Entry((raw, packed, revision), now, refresh.until if revision else now)
+
+   entry = self.server.responses.get((scope, before), build, now)
+   raw, packed, revision = entry.value
+   return self._reply_data(raw, media, 200, revision=revision if token else None, compressed=packed)
   except ValueError as error:
    return self.reply({'error': str(error)}, 400)
 
@@ -669,13 +770,13 @@ class Handler(BaseHTTPRequestHandler):
     match=re.search(r"version:\s*'([0-9.]+)'",(QUALIFICATION_ROOT/'temu-local-uploader.js').read_text(encoding='utf-8'));version=match.group(1) if match else '未知'
    except OSError:version='未知'
    return self.reply({'version':version,'available':(QUALIFICATION_ROOT/'runtime/node.exe').is_file() and (QUALIFICATION_ROOT/'temu-local-uploader.js').is_file(),'status':status})
-  if url.path=='/api/health': return self.reply({'ok':True,'service':'temu-workbench','instance_id':INSTANCE_ID,**health_identity()})
+  if url.path=='/api/health': return self._reply_data(HEALTH_RESPONSE, 'application/json; charset=utf-8', 200)
   if url.path=='/api/colleague-browser':
    import colleague_browser
    return self.reply(colleague_browser.status(DATA))
   if url.path=='/api/image-studio/status': return self.reply(image_studio_bridge.status())
   if url.path=='/api/state': return self.reply(snapshot({k:v[0] for k,v in parse_qs(url.query).items()}))
-  if url.path=='/api/collector/control': return self.reply(collector_control.read(DATA))
+  if url.path=='/api/collector/control': return self._collector_control()
   if url.path=='/api/patrol/traffic-compare':
    q=parse_qs(url.query)
    try:return self.reply(patrol_traffic.compare(connect,q.get('mall_id',[''])[0],','.join(q.get('dates',[])).split(','),q.get('at',[''])[0]))
@@ -715,8 +816,11 @@ class Handler(BaseHTTPRequestHandler):
     mall=sync_audit.validated_mall(query)
     if url.path=='/api/tracking/product':
      return self.reply(product_tracking.product_detail(connect,mall,query.get('spu_id','')))
-    return self.reply(product_tracking.overview(connect,mall,start_date=query.get('start_date'),
-                                                end_date=query.get('end_date')))
+    def overview(connect, mall, **options):
+     return product_tracking.overview(connect, mall, start_date=query.get('start_date'),
+                                      end_date=query.get('end_date'), sanctuary=query.get('view')=='sanctuary',
+                                      **options)
+    return self._dashboard(url, overview)
    except ValueError as e:return self.reply({'error':str(e)},400)
   if url.path=='/api/features/product-status':
    return self._dashboard(url, product_operations.state)
@@ -766,18 +870,31 @@ class Handler(BaseHTTPRequestHandler):
    return self.reply({'error': str(error)}, 400)
   if size > MAX_REQUEST_BYTES:
    return self.reply({'error': '请求过大'}, 413)
-  if size < LARGE_REQUEST_BYTES:
+  encodings = self.headers.get_all('Content-Encoding', [])
+  if len(encodings) > 1 or (encodings and encodings[0].strip().lower() not in ('identity','gzip')):
+   # Drain short, fixed-length requests before closing the socket. On Windows
+   # closing with unread input can reset the connection and hide the 415.
+   if size <= 65536:
+    self.rfile.read(size)
+   return self.reply({'error': '不支持的请求编码'}, 415)
+  if size < LARGE_REQUEST_BYTES and self.headers.get('Content-Encoding','').strip().lower() != 'gzip':
    return self._handle_post(size)
   if not self.server.large_uploads.acquire(timeout=3):
    return self.reply({'error': '大批量数据处理中，请稍后重试'}, 503)
+  self._upload_slot = True
   try:
    return self._handle_post(size)
   finally:
+   self._release_upload()
+
+ def _release_upload(self):
+  if getattr(self, '_upload_slot', False):
+   self._upload_slot = False
    self.server.large_uploads.release()
 
  def _handle_post(self, size):
   try:
-   body = read_json_object(self.rfile, size)
+   body = read_json_object(self.rfile, size, self.headers.get('Content-Encoding','identity').strip().lower())
    if self.path in ('/api/tracking/mark','/api/tracking/settings'):
     sync_audit.validated_mall(body)
     if self.path=='/api/tracking/mark':return self.reply(product_tracking.save_mark(body,connect))
@@ -849,8 +966,7 @@ class Handler(BaseHTTPRequestHandler):
    if self.path=='/api/bridge/capture': return self.reply(merchant.ingest(body,connect))
    if self.path=='/api/bridge/activity-evidence': return self.reply(activity_jobs.ingest_evidence(body,connect))
    if self.path=='/api/bridge/collector':
-    receipt=collector.ingest(body,connect)
-    collector.record_attempt(connect,'accepted',receipt['message'])
+    receipt=collector.ingest(body,connect,record_attempt=True)
     if receipt.get('dataset')=='shop_alerts':
      windows_notifier.trigger_check_async(connect,receipt.get('mall_id'))
     return self.reply(receipt)
@@ -901,6 +1017,8 @@ class Handler(BaseHTTPRequestHandler):
     with connect() as db: db.execute("INSERT OR REPLACE INTO settings VALUES('rules',?)",(json.dumps(rule),))
     return self.reply({'ok':True})
    return self.reply({'error':'未知入口'},404)
+  except BodyTooLarge as e:
+   return self.reply({'error': str(e)}, 413)
   except (ValueError,KeyError,TypeError) as e:
    if self.path.startswith('/api/launch/image-stamp/') and isinstance(e, (json.JSONDecodeError, UnicodeDecodeError)):
     return self.reply({'error':'打标请求必须是有效的 UTF-8 JSON'},400)

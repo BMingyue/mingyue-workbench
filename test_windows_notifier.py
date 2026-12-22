@@ -1,8 +1,10 @@
 import hashlib
 import sqlite3
+import threading
 import unittest
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import collector
 import patrol_health as patrol
@@ -29,6 +31,30 @@ class WindowsNotifierTests(unittest.TestCase):
 
     def tearDown(self):
         self.db.close()
+
+    def test_burst_uses_one_worker_and_keeps_arrivals_during_evaluation(self):
+        calls = []
+        started = threading.Event()
+        resume = threading.Event()
+
+        def evaluate(connect, mall_id):
+            calls.append((connect, mall_id, threading.current_thread()))
+            started.set()
+            resume.wait(2)
+
+        with patch.object(notifier, 'evaluate_and_notify', side_effect=evaluate):
+            notifier.trigger_check_async(self.connect, '123')
+            self.assertTrue(started.wait(2))
+            worker = calls[0][2]
+            try:
+                for _ in range(20):
+                    notifier.trigger_check_async(self.connect, '123')
+                    notifier.trigger_check_async(self.connect, '456')
+            finally:
+                resume.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(calls, [(self.connect, mall, worker) for mall in ('123', '123', '456')])
 
     def row(self, kind='customer_service', **patches):
         return {

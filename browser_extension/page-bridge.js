@@ -700,18 +700,23 @@
     const safe=String(name).replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),match=document.cookie.match(new RegExp(`(?:^|;\\s*)${safe}=([^;]*)`));
     try{return decodeURIComponent(match?.[1]||"")}catch{return String(match?.[1]||"")}
   };
-  const adsCurrentRegionText = () => [...document.querySelectorAll("button,[role='button'],header,nav,div,span")]
+  const adsRegionLabel = elements => elements
     .filter(element=>{
       // Avoid forcing layout and reading innerText on the entire ad list for every report.
       const text=element.textContent ?? element.innerText ?? "";
       return text.length<120 && text.includes("当前区域") &&
         (element.offsetParent!==null || element.getClientRects?.().length);
     })
-    .map(element=>String(element.innerText||element.textContent||"").replace(/\s+/g," ").trim())
+    .map(element=>String(element.innerText??element.textContent??"").replace(/\s+/g," ").trim())
     .filter(text=>/^当前区域\s*[:：]\s*\S/.test(text)&&text.length<80)
     .sort((left,right)=>left.length-right.length)[0]||"";
-  const adsUsRegionSelected = () => {
-    const regionText=adsCurrentRegionText();
+  const adsCurrentRegionText = () => {
+    const controls="button,[role='button'],div,span";
+    const top=[...document.querySelectorAll("header,nav,[role='banner']")];
+    const label=adsRegionLabel(top.flatMap(root=>[root,...(root.querySelectorAll?.(controls)||[])]));
+    return label || adsRegionLabel([...document.querySelectorAll(controls)]);
+  };
+  const adsUsRegionSelected = (regionText=adsCurrentRegionText()) => {
     if(regionText)return /^当前区域\s*[:：]\s*美国(?:站|区)?$/.test(regionText);
     return Number(adsCookieValue("ad_area"))===1&&Number(adsCookieValue("ad_site"))===100;
   };
@@ -733,14 +738,15 @@
       if(discovered.length)shops=discovered;
     } catch {}
     const expected = new Set((expectedMallIds || []).map((value) => String(value || "").trim()).filter(Boolean));
+    const regionText=adsCurrentRegionText();
     return {
       success: true,
       mallId,
       mallName,
       shops,
       siteId:Number(adsCookieValue("ad_site"))||null,
-      regionText:adsCurrentRegionText(),
-      usRegionSelected:adsUsRegionSelected(),
+      regionText,
+      usRegionSelected:adsUsRegionSelected(regionText),
       accountMatches: expected.size ? expected.has(mallId) : null,
     };
   }
@@ -1619,16 +1625,18 @@
     if (!headers.length) requestHeaders.mallid = String(mallId);
   }
   // Only read operation nodes. A tracking number or a label purchase is not proof of dispatch.
+  // Prefer the native parentOrderMap fields used by the UTC+8 operation column.
+  // In particular, delivery is due at the end of the estimated window.
   const operationFields = {
     createdAt: ["parentOrderTime", "parentCreateTime", "orderCreateTime", "createTime"],
-    readyAt: ["parentOrderPendingShipmentTime", "parentPendingShipmentTime", "parentOrderWaitShipTime",
+    readyAt: ["parentOrderPendingEndTime", "parentOrderPendingShipmentTime", "parentPendingShipmentTime", "parentOrderWaitShipTime",
       "parentWaitShipTime", "parentOrderReadyToShipTime", "orderWaitShipTime", "waitShipTime", "pendingShipmentTime", "orderReadyToShipTime", "readyToShipTime"],
     shipBy: ["expectShipLatestTime", "expectShipLatest", "expectLatestShipTime", "latestShipTime", "latestShipmentTime",
       "requiredLatestShipTime", "requireLatestShipTime", "shipDeadline", "shipDeadlineTime", "latestDeliveryToCarrierTime"],
-    shippedAt: ["actualShipTime", "actualShipmentTime", "realShipTime", "shipTime", "shippedTime"],
-    deliverBy: ["expectDeliveryLatestTime", "expectDeliveryLatest", "expectLatestDeliveryTime", "latestDeliveryTime", "estimatedDeliveryTime",
+    shippedAt: ["parentShippingTime", "actualShipTime", "actualShipmentTime", "realShipTime", "shipTime", "shippedTime"],
+    deliverBy: ["expectDeliveryEndTime", "expectDeliveryLatestTime", "expectDeliveryLatest", "expectLatestDeliveryTime", "latestDeliveryTime", "estimatedDeliveryTime",
       "expectDeliveryTime", "expectedDeliveryTime", "expectArriveTime", "estimatedArrivalTime", "expectReceiveTime"],
-    signedAt: ["actualSignTime", "signTime", "signedTime", "actualReceiptTime", "receiptTime",
+    signedAt: ["parentReceiptTime", "actualSignTime", "signTime", "signedTime", "actualReceiptTime", "receiptTime",
       "actualReceiveTime", "actualDeliveryTime", "deliveredTime"],
   };
 
@@ -2414,14 +2422,22 @@
       .map(item => `${item.pathname}(req:${keys(item.requestKeys)};summary:${item.summaryShape})`);
     return `（接口 ${diagnostic.pathname}；请求键：${keys([...diagnostic.queryKeys,...diagnostic.requestKeys])}；summary形态：${diagnostic.summaryShape}；result键：${keys(diagnostic.resultKeys)}；已观测：${keys(observed)}）`;
   };
-  async function adsReports({dates, requestHeaders = {}, capturedPayload = null, capturedUrl = "", mallId = "", batchOffset = 0, totalDays}) {
+  async function adsReports({dates, requestHeaders = {}, capturedPayload = null, capturedUrl = "", mallId = "", mallName = "", batchOffset = 0, totalDays}) {
     const expected = String(mallId || "");
+    const expectedName = String(mallName || "").trim();
+    const headerMall = Object.entries(requestHeaders).find(([key]) => key.toLowerCase() === "mallid")?.[1];
     const verifyScope = async () => {
       if (!expected) return;
-      if (location.origin !== "https://ads.temu.com" || !adsUsRegionSelected()) throw Error("商品推广区域已变化，请切换为「美国」后再采集");
-      const headerMall = Object.entries(requestHeaders).find(([key]) => key.toLowerCase() === "mallid")?.[1];
+      if (location.origin !== adsOrigin || (expectedName && location.pathname !== "/ad-list.html")) {
+        throw Error("商品推广采集页面已变化，本批不保存");
+      }
+      if (!adsUsRegionSelected()) {
+        await sleep(250);
+        if (!adsUsRegionSelected()) throw Error("商品推广区域已变化，请切换为「美国」后再采集");
+      }
       const detail = await adsMallDetail();
-      if (String(detail.mall_id) !== expected || (headerMall && String(headerMall) !== expected)) {
+      if (String(detail.mall_id) !== expected || (headerMall && String(headerMall) !== expected) ||
+          (expectedName && String(detail.mall_name || "").trim() !== expectedName)) {
         throw Error("商品推广当前店铺已变化，本批不保存");
       }
     };

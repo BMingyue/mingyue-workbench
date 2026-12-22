@@ -55,6 +55,7 @@ const products=mall=>mall==='222'?[product('22201',{categoryName:'乙店类目',
   await page.locator('.connection.connected').waitFor();
   await page.getByRole('navigation',{name:'工作板块',exact:true}).getByRole('button',{name:'维护',exact:true}).click();
   await page.getByRole('navigation',{name:'板块工具',exact:true}).getByRole('button',{name:'商品状态',exact:true}).click();
+  await page.getByRole('button',{name:'展开进阶筛选'}).click();
   await page.getByLabel('平台类目采集覆盖',{exact:true}).filter({hasText:'7 / 9'}).waitFor();
   assert((await page.getByLabel('平台类目采集覆盖',{exact:true}).innerText()).includes('待采集 1 · 冲突待核对 1'));
   assert.equal(await tableRows().count(),9);
@@ -82,16 +83,20 @@ const products=mall=>mall==='222'?[product('22201',{categoryName:'乙店类目',
   result.checks.push('末级类目筛选只命中所属SPU，报名统计及有报名/无生效活动交叉筛选保持');
   await group().getByRole('button',{name:'全选当前筛选（2）',exact:true}).click();
   await platform().selectOption('id:203');
+  assert.deepEqual(await shown(),['11101','11102','11107']);
+  await platform().selectOption('id:103');
   assert.deepEqual(await shown(),['11102']);
   await group().getByText('已选 0 / 1 条',{exact:true}).waitFor();
   assert((await platform().locator('option[value="id:103"]').innerText()).includes('服装 > 男士 > T恤'));
   assert((await platform().locator('option[value="id:203"]').innerText()).includes('服装 > 女士 > T恤'));
   result.checks.push('同名叶子依官方ID和完整路径区分；改变平台类目清空跨类选择');
-  await platform().selectOption('missing');assert.deepEqual(await shown(),['11104']);
-  await platform().selectOption('conflict');assert.deepEqual(await shown(),['11105']);
-  await platform().selectOption('id:909');assert.deepEqual(await shown(),['11106']);
-  await platform().selectOption(pathOnlyKey);assert.deepEqual(await shown(),['11108']);
-  await platform().selectOption('id:502');assert.deepEqual(await shown(),['11109']);
+  for (const [key, expected] of [
+    ['missing','11104'], ['conflict','11105'], ['id:909','11106'], [pathOnlyKey,'11108'], ['id:502','11109'],
+  ]) {
+    await platform().selectOption('');
+    await platform().selectOption(key);
+    assert.deepEqual(await shown(), [expected]);
+  }
   result.checks.push('无类目ID按完整末级路径筛选，只有路径ID数组时按末级ID筛选，均不生成父级项');
   await page.getByRole('button',{name:'清除筛选',exact:true}).click();
   await page.getByLabel('搜索商品状态',{exact:true}).fill('家居 > 软装 > 毛毯');assert.deepEqual(await shown(),['11103']);

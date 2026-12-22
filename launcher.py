@@ -72,6 +72,18 @@ def request_scheduled_supervisor():
   return result.returncode==0
  except (OSError,subprocess.SubprocessError):return False
 
+def ensure_supervisor_started(logs,flags,verify_timeout=4.0):
+ if supervisor_running():return 'existing'
+ if request_scheduled_supervisor():
+  verify_deadline=time.monotonic()+max(0.0,float(verify_timeout))
+  while True:
+   if supervisor_running():return 'scheduled'
+   if time.monotonic()>=verify_deadline:break
+   time.sleep(0.4)
+ with open(logs/'supervisor.log','ab') as out:
+  subprocess.Popen([sys.executable,str(SUPERVISOR)],cwd=ROOT,stdout=out,stderr=out,creationflags=flags)
+ return 'direct'
+
 def current_version_ready():
  try:
   with urllib.request.urlopen(f'http://127.0.0.1:{WEB_PORT}/api/health',timeout=4) as response:
@@ -109,10 +121,7 @@ def main():
  flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
  # The supervisor holds its own singleton lock and also attaches to an already
  # healthy backend. It remains alive if the HTTP process unexpectedly exits.
- if not supervisor_running():
-   if not request_scheduled_supervisor():
-    with open(logs/'supervisor.log','ab') as out:
-     subprocess.Popen([sys.executable,str(SUPERVISOR)],cwd=ROOT,stdout=out,stderr=out,creationflags=flags)
+ ensure_supervisor_started(logs,flags)
  # The supervisor is the sole owner of service spawning. The launcher only
  # waits for the verified D-drive frontend, avoiding a cold-start race.
  deadline=time.monotonic()+180

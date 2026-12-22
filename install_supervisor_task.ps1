@@ -5,12 +5,27 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$pythonw = Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\pythonw.exe'
+$pythonCandidates = @(
+    (Join-Path $root 'runtime\python\pythonw.exe'),
+    (Join-Path (Split-Path -Parent $root) '.venv\Scripts\pythonw.exe'),
+    (Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\pythonw.exe')
+)
+$pythonw = $null
+foreach ($cand in $pythonCandidates) {
+    if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+    $pyCheck = Join-Path (Split-Path -Parent $cand) 'python.exe'
+    if (Test-Path -LiteralPath $pyCheck -PathType Leaf) {
+        & $pyCheck -c "import psutil" 2>$null
+        if ($LASTEXITCODE -ne 0) { continue }
+    }
+    $pythonw = $cand
+    break
+}
 $ensureSupervisor = Join-Path $root 'ensure_supervisor.py'
 $supervisor = Join-Path $root 'service_supervisor.py'
 
-if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
-    throw "Workbench Python runtime not found: $pythonw"
+if (-not $pythonw) {
+    throw "Workbench Python runtime with psutil not found. Checked: $($pythonCandidates -join ', ')"
 }
 if (-not (Test-Path -LiteralPath $ensureSupervisor -PathType Leaf)) {
     throw "Workbench supervisor recovery script not found: $ensureSupervisor"

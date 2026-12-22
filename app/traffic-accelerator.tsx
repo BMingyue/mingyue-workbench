@@ -1,4 +1,5 @@
 'use client';
+import {Fold} from './task-controls';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -113,8 +114,7 @@ export default function TrafficAccelerator({ preferredMall = '', preferredStore 
       {message && <div className="banner success" role="status">{message}</div>}
     </section>
 
-    <section className="panel">
-      <div className="sectionhead"><div><h2>使用顺序</h2><p>每位同事使用自己浏览器登录的店铺，先确认规则，再开始任务。</p></div><span className="tag">默认 2 路并发</span></div>
+    <Fold panel title="使用顺序与价格规则" hint="核对店铺 → 只读扫描 → 确认开启">
       <ol>
         <li>打开面板，核对店铺、SPU 查询范围、工作台活动更新时间和加价金额。巡店健康预警和商品状态可以直接带入 SPU。</li>
         <li>先点“只读扫描”，核对独立商品数量和列表筛选结果。扫描不会打开商品或提交；SKU 和价格窗口仍需在实际开启流程中核验。</li>
@@ -124,10 +124,8 @@ export default function TrafficAccelerator({ preferredMall = '', preferredStore 
       </ol>
       <div className="banner"><span><strong>按每个 SKU 的生效活动价计算</strong><br />默认加 ¥1，可在面板调整。只处理当前店铺有生效活动、且页面提供开启机会的商品。任一在售已加站规格缺少活动价，或计算价超过参考申报价或日常申报价时，整款跳过。</span></div>
       <p className="panelnote">成功记录与待核实记录保存在当前浏览器的本机扩展存储中。不同同事和不同插件 ID 不共享记录；更换为统一插件前，先在旧助手导出完整 JSON 备份，再在统一助手导入同一店铺的完整备份，并人工核对来源店铺 ID；结果 CSV 仅供查看，不能迁移去重历史。</p>
-    </section>
-
-    <section className="panel">
-      <div className="sectionhead"><div><h2>首次安装与更新</h2><p>使用整合包中的一个统一工作台插件，同时提供原工作台功能和流量加速器。</p></div></div>
+    </Fold>
+    <Fold panel title="首次安装与更新" hint="扩展连接、历史记录迁移">
       <ol>
         <li>将同事版整合包完整解压到固定文件夹，按随包说明启动工作台。</li>
         <li>在 Edge 的扩展管理页（edge://extensions）或 Chrome 的扩展管理页（chrome://extensions）开启开发者模式。</li>
@@ -136,6 +134,6 @@ export default function TrafficAccelerator({ preferredMall = '', preferredStore 
         <li>首次安装后点“重新检测插件”。更新时在扩展管理页点“重新加载”，新版会自动重接当前工作台；看到“插件已连接”后再打开面板。</li>
       </ol>
       <p className="panelnote">找不到插件时，请确认工作台与卖家后台使用同一个浏览器和用户资料，并通过启动器打开 http://127.0.0.1:5173。也可以从统一插件的弹窗或侧边面板直接打开“流量加速器”。</p>
-    </section>
+    </Fold>
   </div>;
 }

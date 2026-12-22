@@ -493,11 +493,10 @@ async function acceleratorPageCommand(message) {
 // Use only the promotion region picker. Never click a campaign country or a shop selector.
 async function wbSelectAdsUs(message) {
   const marker=message.payload?.marker;
-  const onList=()=>location.origin==="https://ads.temu.com" && location.pathname==="/ad-list.html" &&
-    (!marker || new URL(location.href).searchParams.get("wb_auto_ads")===marker);
-  if(!onList() || !/^\d+$/.test(String(message.payload?.mallId||"")))throw Error("商品推广页面已变化，未切换区域");
+  if(!/^\d+$/.test(String(message.payload?.mallId||"")))throw Error("商品推广页面已变化，未切换区域");
+  const {findVisible,owned}=wbAdsPicker(marker);
   const visible=node=>node.getClientRects().length>0 && getComputedStyle(node).visibility==="visible";
-  const text=node=>String(node.innerText||node.textContent||"").replace(/\s+/g,"");
+  const text=node=>String(node.innerText??node.textContent??"").replace(/\s+/g,"");
   const globalLabel=/^全球(?:[（(]除美国[^）)]*[）)])?$/;
   const regionLabel=/^当前区域[:：](.+)$/;
   function picker(){
@@ -509,19 +508,13 @@ async function wbSelectAdsUs(message) {
     const inner=matches.filter(node=>!matches.some(child=>node!==child && node.contains(child)));
     return inner.length===1?inner[0]:null;
   }
-  let trigger;
-  for(let i=0;i<16 && onList();i++){
-    trigger=picker();
-    if(trigger)break;
-    await wait(250);
-  }
-  if(!trigger)throw Error("商品推广当前区域入口未就绪");
+  const trigger=await findVisible(picker,"商品推广当前区域入口未就绪");
+  if(!owned() || !trigger.isConnected)throw wbAdsPickerNotReady("商品推广切区前页面已变化");
   const label=text(trigger).match(regionLabel)?.[1];
   if(/^美国[站区]?$/.test(label))return {success:true};
   if(!globalLabel.test(label))throw Error("商品推广当前不是全球区，未自动切换");
   trigger.click();
-  for(let i=0;i<16 && onList();i++){
-    await wait(250);
+  function usOption(){
     const options=[...document.querySelectorAll('input[type="radio"],[role="radio"]')];
     const choices=[];
     for(const radio of options){
@@ -536,21 +529,49 @@ async function wbSelectAdsUs(message) {
         break;
       }
     }
-    if(choices.length!==1)continue;
-    const cleared=await chrome.runtime.sendMessage({type:"CLEAR_CAPTURED_REQUEST",tabId:message.tabId,kind:"ads"});
-    if(!cleared?.success || !onList() || !choices[0].isConnected)throw Error("商品推广切区前页面已变化");
-    choices[0].click();
-    return {success:true};
+    return choices.length===1 ? choices[0] : null;
   }
-  throw Error("商品推广未找到唯一的美国区域选项，本批不保存");
+  const choice=await findVisible(usOption,"商品推广未找到唯一的美国区域选项，本批不保存");
+  const cleared=await chrome.runtime.sendMessage({type:"CLEAR_CAPTURED_REQUEST",tabId:message.tabId,kind:"ads"});
+  if(!cleared?.success)throw Error("商品推广请求上下文清理失败，未切换区域");
+  if(!owned() || usOption()!==choice)throw wbAdsPickerNotReady("商品推广切区前页面已变化");
+  choice.click();
+  return {success:true};
+}
+
+// Only pre-click failures carry this flag. A disconnected response channel
+// after a click must never cause the worker to repeat a switch blindly.
+function wbAdsPickerNotReady(message){
+  return Object.assign(Error(message),{retryable:true});
+}
+
+function wbAdsPicker(marker){
+  const owned=()=>{
+    if(location.origin!=="https://ads.temu.com" || location.pathname!=="/ad-list.html")return false;
+    const markers=new URL(location.href).searchParams.getAll("wb_auto_ads");
+    // The legacy manual sidepanel sends no marker and uses a regular tab.
+    if(marker===undefined)return !markers.length;
+    return Boolean(marker) && markers.length===1 && markers[0]===marker;
+  };
+  // Share a 9 s budget across menu, list and target rendering.
+  let remaining=36;
+  async function findVisible(find,error){
+    while(true){
+      const result=owned() && find();
+      if(result)return result;
+      if(remaining===0)throw wbAdsPickerNotReady(error);
+      remaining--;
+      await wait(250);
+    }
+  }
+  return {owned,findVisible};
 }
 
 // Only the extension's temporary report tab can use the signed-in shop picker.
 async function wbSelectAdsShop(message) {
   const {marker,mallId,currentName,targetName}=message.payload||{};
-  const owned=()=>location.origin==="https://ads.temu.com" && location.pathname==="/ad-list.html" &&
-    marker && new URL(location.href).searchParams.get("wb_auto_ads")===marker;
-  if(!owned() || !/^\d+$/.test(mallId) || !currentName || !targetName || currentName===targetName){
+  const {owned,findVisible}=wbAdsPicker(marker);
+  if(!marker || !/^\d+$/.test(mallId) || !currentName || !targetName || currentName===targetName){
     throw Error("无法唯一确认推广店铺，未切换");
   }
   const visible=node=>node.getClientRects().length && getComputedStyle(node).visibility==="visible" &&
@@ -572,24 +593,18 @@ async function wbSelectAdsShop(message) {
     }
     return null;
   }
-  async function findVisible(find,error){
-    for(let i=0;i<12 && owned();i++){
-      const result=find();
-      if(result)return result;
-      await wait(250);
-    }
-    throw Error(error);
-  }
   const header=await findVisible(()=>{
     const names=exact(document,currentName).filter(item=>item.getBoundingClientRect().top<130);
     return names.length===1?names[0]:null;
   },"未找到推广页顶部的当前店铺，未切换");
+  if(!owned() || !header.isConnected)throw wbAdsPickerNotReady("推广店铺页已变化，未切换");
   header.click();
   const open=await findVisible(()=>{
     const buttons=exact(document,"切换");
     if(buttons.length!==1)return null;
     return exact(document,currentName).some(name=>actionWithin(name)===buttons[0])?buttons[0]:null;
   },"未找到推广账号的切换入口");
+  if(!owned() || !open.isConnected)throw wbAdsPickerNotReady("推广店铺页已变化，未切换");
   open.click();
   function targetButton(){
     const headings=exact(document,"切换店铺");
@@ -605,7 +620,8 @@ async function wbSelectAdsShop(message) {
   }
   const target=await findVisible(targetButton,"已登录的推广店铺中未找到唯一匹配项，未切换");
   const cleared=await chrome.runtime.sendMessage({type:"CLEAR_CAPTURED_REQUEST",tabId:message.tabId,kind:"ads"});
-  if(!cleared?.success || !owned() || targetButton()!==target)throw Error("推广店铺列表已变化，未切换");
+  if(!cleared?.success)throw Error("商品推广请求上下文清理失败，未切换店铺");
+  if(!owned() || targetButton()!==target)throw wbAdsPickerNotReady("推广店铺列表已变化，未切换");
   target.click();
   return {success:true};
 }
@@ -625,12 +641,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
   if (message?.type !== "TEMU_COLLECT") return false;
-  if(message.command==="ADS_SELECT_SHOP"){
-    wbSelectAdsShop(message).then(sendResponse).catch(error=>sendResponse({success:false,error:String(error.message||error)}));
-    return true;
-  }
-  if(message.command==="ADS_SELECT_US"){
-    wbSelectAdsUs(message).then(sendResponse).catch(error=>sendResponse({success:false,error:String(error.message||error)}));
+  if(message.command==="ADS_SELECT_SHOP" || message.command==="ADS_SELECT_US"){
+    const select=message.command==="ADS_SELECT_SHOP" ? wbSelectAdsShop : wbSelectAdsUs;
+    select(message).then(sendResponse).catch(error=>sendResponse({
+      success:false,error:String(error.message||error),retryable:error.retryable===true,
+    }));
     return true;
   }
   if (["ACCELERATORS_PAGE","ACCELERATORS_NEXT","ACCELERATORS_GO_TO_PAGE","ACCELERATORS_SET_PAGE_SIZE","ACCELERATORS_ENSURE_SORT","ACCELERATORS_LIST_PARTITIONS","ACCELERATORS_SELECT_PARTITION"].includes(message.command)) {

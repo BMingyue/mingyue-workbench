@@ -1,8 +1,9 @@
 'use client';
+import {Fold} from './task-controls';
 import {readDashboard} from './use-collector-poll';
 import {batchSearchHint, batchSearchPlaceholder, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery, skuSearchFields} from './batch-search';
 import {useCallback,useEffect,useMemo,useState} from 'react';
-import {AlertCircle,CheckCircle2,Clock3,Zap} from 'lucide-react';
+import {AlertCircle,CheckCircle2,ChevronDown,Clock3,SlidersHorizontal,X,Zap} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import ProductRuleEditor,{ProductMaintenance} from './product-rule-editor';
 import PriceAdjustmentModal,{isUnjoinedPriceVariant,priceTierLabels,type PriceAdjustmentProduct,type PriceTier} from './price-adjustment-modal';
@@ -82,7 +83,7 @@ function ProductTrackingSummary({product, period}: {product: Row; period: OrderP
    <small>近7日均出单价 {money(product.avgOrderPrice7d)}</small>}
   <small>店铺最低库存 {product.minAvailableStock ?? '待采集'}</small>
   {product.hasLowStock && <span className="tag red">店铺低库存 · {product.lowStockSkus?.length ?? '—'} 个规格</span>}
-  {product.hasLowActivityStock && <span className="tag amber">活动剩余库存 &lt; {product.stockThreshold ?? 10} · {product.lowActivityStockSkus?.length ?? '—'} 条</span>}
+  {product.hasLowActivityStock && <span className="tag amber">活动剩余库存 &lt; {product.activityStockThreshold ?? product.stockThreshold ?? 10} · {product.lowActivityStockSkus?.length ?? '—'} 条</span>}
  </div>;
 }
 
@@ -99,6 +100,23 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
  const [onlyLowStock, setOnlyLowStock] = useState(false);
  const [joinDates,setJoinDates]=useState<string[]>([]);
  const [joinStart,setJoinStart]=useState(''),[joinEnd,setJoinEnd]=useState('');
+ const [compactFilters, setCompactFilters] = useState(!professional);
+ useEffect(() => {
+  try {
+   const saved = localStorage.getItem('mingyue.products.compactFilters');
+   setCompactFilters(saved === null ? !professional || window.matchMedia('(max-width: 850px)').matches : saved === 'true');
+  } catch {
+   // Private browsing may only support a change for this page.
+  }
+ }, [professional]);
+ function toggleFilters() {
+  setCompactFilters(!compactFilters);
+  try {
+   localStorage.setItem('mingyue.products.compactFilters', String(!compactFilters));
+  } catch {
+   // Keep the in-memory preference when storage is unavailable.
+  }
+ }
  const [showSingleDateNodes,setShowSingleDateNodes]=useState(false);
  const [orderFilter,setOrderFilter]=useState(defaultOrderFilter);
  const orders=useMemo(()=>orderRange(orderFilter),[orderFilter]);
@@ -290,11 +308,24 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
  const productError=error?friendlySyncText(error):client?.auto_state?.auth_paused
   ?'所选店铺已暂停采集，请重新登录商家后台。'
   :mall&&control&&!client?'浏览器暂未连接，仍可查看本地商品。':'';
+ const warehouseThreshold = data?.stockThreshold ?? data?.products?.[0]?.stockThreshold ?? 10;
+ const activityThreshold = data?.activityStockThreshold ?? data?.products?.[0]?.activityStockThreshold ?? warehouseThreshold;
+ const filtersInvalid = Boolean(orders.error || joinRangeInvalid || invalidPriceOrder || invalidPriceFormat);
+ const filtersOpen = !compactFilters || filtersInvalid;
+ const appliedFilters = [
+  {label: '平台类目', active: platformCategory.values.length > 0, clear: () => setPlatformCategory(allCategories)},
+  {label: '商品类目', active: category.values.length > 0, clear: () => setCategory(allCategories)},
+  {label: '活动状态', active: activity !== 'all', clear: () => setActivity('all')},
+  {label: '加速器', active: boost !== 'all', clear: () => setBoost('all')},
+  {label: '订单量', active: orders.active, clear: () => setOrderFilter(defaultOrderFilter)},
+  {label: '加站时间', active: joinTimeActive, clear: clearJoinFilters},
+  {label: '价格', active: priceFilterActive, clear: clearPriceFilters},
+ ].filter(group => group.active);
  const coverage=data&&<p className="panelnote" aria-label="平台类目采集覆盖">
   平台类目已采集 {data.categoryCoverage?.matched??data.products.filter((row:Row)=>!row.platformCategoryConflict&&!!platformLabel(row)).length} / {data.products.length} 个 SPU · 待采集 {data.categoryCoverage?.missing??data.products.filter((row:Row)=>platformLeaf(row).key==='missing').length} · 冲突待核对 {data.categoryCoverage?.conflicts??data.products.filter((row:Row)=>row.platformCategoryConflict).length}。
   {showSync&&<>平台类目缺失的商品仍保留在列表中。{data.products.some((row:Row)=>!platformLabel(row)&&!row.platformCategoryConflict)&&'可更新商品＋活动补采。'}</>}
  </p>;
- return <div>
+ return <div className={showSync ? 'collection-page' : 'product-page'}>
    {editingRules&&data?.mallId===mall&&data.categoryConfig&&<div hidden={!professional}><ProductRuleEditor key={mall} mall={mall} config={data.categoryConfig} onSaved={()=>setReload(value=>value+1)} onClose={()=>setEditingRules(false)}/></div>}
    {editingProduct&&data?.mallId===mall&&data.categoryConfig&&<div hidden={!professional}><ProductMaintenance key={mall+'|'+editingProduct.spuId} mall={mall} config={data.categoryConfig} product={editingProduct} onSaved={()=>setReload(value=>value+1)} onClose={()=>setEditingProduct(null)}/></div>}
 
@@ -365,14 +396,17 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
        </div>
      {progressTask&&<CollectorProgress key={progressTask.id} task={progressTask} />}
     </div>
-   {professional&&<p className="panelnote">手动请求优先于下一阶段的自动采集。商品、活动、加速器及流量标记的数据有效期为 {(data?.freshnessWindowMinutes ?? 720) / 60} 小时，未采集或过期时标为待确认。</p>}
    {data&&<><div className="metricgrid">
     <div><strong>{data.counts.onSale}</strong><span>在售 SPU</span></div>
     <div><strong>{data.counts.enrolled}</strong><span>有报名记录</span></div>
     <div><strong>{data.counts.acceleratorSwitchEnabled??0} / {data.counts.onSale}</strong><span>加速器已开启</span></div>
     <div><strong>{data.counts.acceleratorSwitchDisabled??0} / {data.counts.onSale}</strong><span>加速器未开启</span></div>
     <div><strong>{data.counts.acceleratorSwitchUnknown??data.counts.onSale} / {data.counts.onSale}</strong><span>加速器待确认</span></div>
-   </div><p className="panelnote">商品：{stamp(data.sources.products.captured)}（{fresh(data.sources.products)}） · 活动：{stamp(data.sources.activities.captured)}（{fresh(data.sources.activities)}） · 加速器：{stamp(data.sources.accelerators?.captured)}{professional&&<> · 有效期内已确认开启或未开启 {data.sources.accelerators?.switchFreshProducts??0} / {data.counts.onSale}</>}</p>
+   </div>
+    <Fold title="采集时间与有效期" hint="商品、活动、加速器">
+    {professional&&<p className="panelnote">手动请求优先于下一阶段的自动采集。商品、活动、加速器及流量标记的数据有效期为 {(data?.freshnessWindowMinutes ?? 720) / 60} 小时，未采集或过期时标为待确认。</p>}
+    <p className="panelnote">商品：{stamp(data.sources.products.captured)}（{fresh(data.sources.products)}） · 活动：{stamp(data.sources.activities.captured)}（{fresh(data.sources.activities)}） · 加速器：{stamp(data.sources.accelerators?.captured)}{professional&&<> · 有效期内已确认开启或未开启 {data.sources.accelerators?.switchFreshProducts??0} / {data.counts.onSale}</>}</p>
+    </Fold>
    {coverage}</>}
    </>}
   </section>
@@ -387,8 +421,34 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
       仅看爆品（{data?.counts.hotProducts ?? 0}）
      </button>
      <button type="button" className="site-join-chip" aria-pressed={onlyLowStock} onClick={()=>setOnlyLowStock(!onlyLowStock)}>
-      仅看低库存（{data?.products?.[0]?.stockThreshold != null ? '< ' + data.products[0].stockThreshold : '低于本店阈值'}） · {data?.products?.filter(hasStockAlert).length ?? 0}
+      仅看低库存（店铺 &lt; {warehouseThreshold} · 活动 &lt; {activityThreshold}） · {data?.products?.filter(hasStockAlert).length ?? 0}
      </button>
+    </>}
+   </div>
+   {pool==='not_on_sale'&&data?.mallId===mall&&<div className="site-join-controls" role="group" aria-label="下架分类筛选">
+    {trashFilters.map(({id,label,countKey})=><button type="button" className="site-join-chip" key={id}
+     aria-pressed={trashFilter===id} onClick={()=>setTrashFilter(id)}>
+     {label}（{data.counts[countKey]??(data.trash||[]).filter((row:Row)=>id==='all'||trashTypeOf(row)===id).length}）
+    </button>)}
+   </div>}
+   {pool === 'on_sale' && data?.mallId === mall && <>
+    <div className="product-filter-switch">
+     <button type="button" onClick={toggleFilters} aria-expanded={filtersOpen}
+      aria-controls="product-advanced-filters" disabled={filtersInvalid}>
+      <SlidersHorizontal size={15} aria-hidden="true"/>
+      {filtersOpen ? '收起进阶筛选' : '展开进阶筛选'}
+      <ChevronDown size={15} aria-hidden="true"/>
+     </button>
+     {!filtersOpen && !appliedFilters.length && <span>类目 · 活动 · 加速器 · 订单量 · 加站时间 · 价格</span>}
+     {!filtersOpen && appliedFilters.map(group =>
+      <button key={group.label} type="button" aria-label={'清除' + group.label + '条件'} onClick={group.clear}>
+       {group.label}已筛选 <X size={13} aria-hidden="true"/>
+      </button>
+     )}
+     {filtersInvalid && <span role="status">请先修正筛选条件</span>}
+    </div>
+    <div id="product-advanced-filters" hidden={!filtersOpen}>
+     <div className="filterbar">
      <CategorySelect label="平台类目" filter={platformCategory} onChange={setPlatformCategory} width={300}
        title="按商品所属的末级平台类目筛选，保留完整路径区分同名类目"
        allLabel={'全部平台类目（' + (data?.products?.length ?? 0) + '）'}
@@ -402,17 +462,9 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
        <option value="long_term">流量长期加速中</option><option value="standard_enabled">普通流量加速中</option>
        <option value="disabled">未开启</option><option value="unknown">待确认</option>
      </select>
-    </>}
-   </div>
-   {pool==='not_on_sale'&&data?.mallId===mall&&<div className="site-join-controls" role="group" aria-label="下架分类筛选">
-    {trashFilters.map(({id,label,countKey})=><button type="button" className="site-join-chip" key={id}
-     aria-pressed={trashFilter===id} onClick={()=>setTrashFilter(id)}>
-     {label}（{data.counts[countKey]??(data.trash||[]).filter((row:Row)=>id==='all'||trashTypeOf(row)===id).length}）
-    </button>)}
-   </div>}
-   {pool==='on_sale'&&data?.mallId===mall&&
-    <OrderCountFilter filter={orderFilter} onChange={setOrderFilter} error={orders.error}/>}
-   {pool==='on_sale'&&data?.mallId===mall&&<fieldset className="site-join-filter" aria-label="加站时间筛选">
+     </div>
+    <OrderCountFilter filter={orderFilter} onChange={setOrderFilter} error={orders.error}/>
+    <fieldset className="site-join-filter" aria-label="加站时间筛选">
     <legend>加站时间 · 智能时间节点（北京时间）</legend>
     <div className="site-join-controls">
      {joinNodes.filter(node=>!hasBatchNode||showSingleDateNodes||node.isBatch||joinDates.includes(node.date)).map(node=>
@@ -434,8 +486,8 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
       joinRangeActive&&joinDates.length>0&&<small>同时满足所选节点和日期区间的商品才会显示。</small>}
     </div>
     {missingJoins>0&&<small className="panelnote product-filter-hint">{missingJoins} 个商品加站时间待采集，可在「采集状态」更新加速器状态补采。</small>}
-   </fieldset>}
-   {pool==='on_sale'&&data?.mallId===mall&&<fieldset className="site-join-filter" aria-label="价格筛选">
+   </fieldset>
+   <fieldset className="site-join-filter" aria-label="价格筛选">
     <legend>价格筛选 · 整款活动/裸跑档位与价格区间</legend>
     <div className="site-join-controls">
      {priceTiers.filter(tier=>tier!=='missing_price'||priceTierCounts.get(tier)||selectedPriceTiers.includes(tier)).map(tier=>
@@ -452,7 +504,9 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
      {invalidPriceOrder?<small role="alert">最低申报价不能高于最高申报价。</small>:
       invalidPriceFormat&&<small role="alert">请输入有效的非负申报价。</small>}
     </div>
-   </fieldset>}
+   </fieldset>
+    </div>
+   </>}
    {pool==='on_sale'&&data?.mallId===mall&&<div className="product-filter-summary">
     <p className="panelnote" aria-label="类目筛选结果">
      {category.values.length ? (category.mode === 'exclude' ? '排除' : '仅看') + category.values.length + ' 个业务类目' : '全部业务类目'}
@@ -476,7 +530,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
      title={trafficEntry.title} onClick={trafficEntry.open}>
      {trafficEntry.opening?'正在打开流量加速器…':`一键去开流量加速器（${trafficEntry.count}）`}
     </Button>
-    {professional&&<>
+    {professional&&selected.length>0&&<>
      <select aria-label="批量归类目标" value={batchCategory} disabled={!selected.length||busy||!canBatch} onChange={event=>setBatchCategory(event.target.value)}><option value="">恢复自动匹配</option>{data?.categoryConfig?.rules.map((rule:Row)=><option key={rule.name} value={rule.name}>{rule.name}</option>)}</select>
      <Button disabled={!selected.length||selected.length>500||busy||!canBatch} onClick={categorize}>批量归类（{selected.length}）</Button>
     </>}
@@ -520,7 +574,14 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
       {row.freshness?.stale&&<p className="panelnote">在售快照较旧</p>}
      </td>
      {pool==='on_sale'?<>
-      <td><span className={'tag '+(row.activityStatus==='enrolled'?'green':'amber')}>{row.activityStatusLabel}</span>{row.activityNames.map((name:string)=><div key={name}>{name}</div>)}</td>
+      <td>
+       <span className={row.activitySoldOut ? 'tag red' : row.activityStatus === 'enrolled' ? 'tag green' : 'tag amber'}>
+        {row.activityStatusLabel}
+       </span>
+       {row.activitySoldOut && !!row.soldOutActivityNames?.length &&
+        <div>已售罄：{row.soldOutActivityNames.join(' / ')}</div>}
+       {row.activityNames.map((name:string)=><div key={name}>{name}</div>)}
+      </td>
       <td>{row.fluxNewProductPending?<span className="tag amber">新品待出数（刚加站，流量页尚未出数）</span>:<>
        <span className={'tag '+(row.acceleratorSwitchStatus==='enabled'?'green':'amber')}>{row.longTermBoost?'流量长期加速中':row.acceleratorSwitchStatusLabel||'待确认'}</span>
        {row.longTermBoost&&<p className="panelnote">已豁免巡店常规维护预警</p>}

@@ -57,6 +57,7 @@ function worker(options = {}) {
       query:async () => [...tabs.values()],
       get:async id => {
         if (!tabs.has(id)) throw Error('no tab with id');
+        if(id===2 && options.onPage)return options.onPage({...tabs.get(id)},now,auth);
         return tabs.get(id);
       },
       update:async (id, change) => {
@@ -77,6 +78,8 @@ function worker(options = {}) {
       remove:async id => { closed.push(id); tabs.delete(id); },
       sendMessage:async (id, message) => {
         assert.equal(id, 2);
+        const reply=options.onCommand?.(message.command,auth,tabs.get(id),now);
+        if(reply)return reply;
         if (message.command === 'ADS_AUTH_STATUS') {
           if(options.closeBeforeAuth && (created.length===1 || options.closeBeforeAuth==='always')){
             tabs.delete(id);
@@ -139,6 +142,7 @@ function worker(options = {}) {
     wbBridgeFetch:async (path, args) => {
       assert.equal(path, '/api/bridge/coverage');
       coverage.push(JSON.parse(args.body));
+      if(options.coverageTimeout && coverage.length===1)throw Error('signal timed out');
       return {ok:!options.unavailable, json:async () => options.coverage || {missing_dates:[],refresh_dates:[]}};
     },
     wbEnqueue:async payload => uploads.push(plain(payload)),
@@ -156,7 +160,7 @@ test('first, routine and manual collection plan dates with coverage and save in 
   const h = worker({coverage:{missing_dates:['2026-11-15','2026-11-03','2026-12-04'],refresh_dates:['2026-11-16','2026-12-02']}});
   assert.match((await h.tick()).message, /已同步 4 天/);
   assert.deepEqual(h.coverage, [{mall_id:'123',start_date:'2026-11-04',end_date:today}]);
-  assert.deepEqual(h.reportsCalls[0], {mallId:'123', dates:[today,'2026-12-02','2026-11-16','2026-11-15'],
+  assert.deepEqual(h.reportsCalls[0], {mallId:'123', mallName:'当前店', dates:[today,'2026-12-02','2026-11-16','2026-11-15'],
     batchOffset:0,totalDays:4});
   assert.equal(h.uploads[0].path, '/api/client/ads/save');
   assert.equal(h.uploads[0].body.mall_id, '123');
@@ -189,6 +193,144 @@ test('coverage unavailable falls back to seven days initially or manually, two d
   await h.tick();
   await h.tick(true);
   assert.deepEqual(h.reportsCalls.map(call => call.dates.length), [7,2,7]);
+  assert.equal(h.coverage.length,6);
+});
+
+test('coverage timeout retries once, but a mismatched shop cannot fall back to a partial plan',async()=>{
+  const h=worker({coverageTimeout:true,coverage:{missing_dates:['2026-11-15'],refresh_dates:[]}});
+  assert.ok((await h.tick()).adsFinishedAt);
+  assert.equal(h.coverage.length,2);
+  assert.equal(h.reportsCalls[0].dates.length,3);
+  const mismatch=worker({coverage:{mall_id:'456',missing_dates:[],refresh_dates:[]}});
+  assert.match((await mismatch.tick()).error,/推广覆盖范围的店铺/);
+  assert.equal(mismatch.created.length,0);
+});
+
+test('slow SSO, transient index and a loading/pending list settle before any probe or post-report save',async()=>{
+  const events=[];
+  let start,reportAt;
+  const h=worker({
+    onPage(page,now){
+      start??=now;
+      if(now-start<11000)return {...page,url:sellerOrigin+'/login.html?sso=private'};
+      if(now-start<12000)return {...page,url:adsOrigin+'/index.html'};
+      if(reportAt && now-reportAt<500)return {...page,status:'loading'};
+      if(reportAt && now-reportAt<1000)return {...page,pendingUrl:page.url};
+      return page;
+    },
+    onCommand(command,_auth,_page,now){
+      events.push({command,now});
+      if(command==='ADS_REPORTS')reportAt=now;
+    },
+  });
+  assert.ok((await h.tick()).adsFinishedAt);
+  assert.equal(h.urls.length,1);
+  assert.ok(events[0].now>=start+12500);
+  assert.equal(events.at(-1).command,'ADS_AUTH_STATUS');
+  assert.ok(events.at(-1).now>=reportAt+1500);
+  assert.equal(h.uploads.length,1);
+});
+
+test('auth, report and final verification channel failures recover by validating the scope again',async()=>{
+  const events=[];
+  let reports=0,after=false;
+  const h=worker({onCommand(command){
+    events.push(command);
+    if(events.length===1)throw Error('Could not establish connection. Receiving end does not exist.');
+    if(command==='ADS_REPORTS' && ++reports===1)throw Error('The message port closed before a response was received.');
+    if(command==='ADS_AUTH_STATUS' && reports===2 && !after){
+      after=true;
+      throw Error('message channel closed');
+    }
+  }});
+  assert.ok((await h.tick()).adsFinishedAt);
+  assert.deepEqual(events,[
+    'ADS_AUTH_STATUS','ADS_AUTH_STATUS','ADS_AUTH_STATUS','ADS_REPORTS',
+    'ADS_AUTH_STATUS','ADS_REPORTS','ADS_AUTH_STATUS','ADS_AUTH_STATUS',
+  ]);
+  assert.equal(h.uploads.length,1);
+});
+
+test('a cookie-only background claim rechecks the missing seller name before collecting',async()=>{
+  for(const seller of ['123','456']){
+    const h=worker();
+    h.sandbox.wbSellerIdentity=async()=>({success:true,current_mall_id:seller,store_name:'当前店'});
+    const result=await h.tick(true,{identity:{current_mall_id:'123'}});
+    if(seller==='123')assert.ok(result.adsFinishedAt);
+    else assert.match(result.adsError,/当前店铺无法确认/);
+    assert.equal(h.uploads.length,seller==='123'?1:0);
+  }
+});
+
+test('a reloading SSO probe and a missing region label after reports each recover without duplicate upload',async()=>{
+  let probed=false,reported=false,regionChecks=0;
+  const h=worker({
+    sso:true,
+    onCommand(command,_auth,page){
+      if(command==='ADS_REPORTS')reported=true;
+      if(command!=='ADS_AUTH_STATUS')return;
+      if(new URL(page.url).pathname==='/index.html' && !probed){
+        probed=true;
+        throw Error('message channel closed');
+      }
+      if(reported && ++regionChecks===1)return {success:true,mallId:'123',mallName:'当前店',usRegionSelected:false};
+    },
+  });
+  assert.ok((await h.tick()).adsFinishedAt);
+  assert.equal(probed,true);
+  assert.deepEqual(h.urls.map(url=>new URL(url).pathname),['/ad-list.html','/index.html','/ad-list.html']);
+  assert.equal(regionChecks,2);
+  assert.equal(h.reportsCalls.length,1);
+  assert.equal(h.uploads.length,1);
+});
+
+test('a retryable missing region control is replayed after shop verification, a lost switch reply is not',async()=>{
+  const events=[];
+  let attempts=0;
+  const h=worker({
+    auth:{usRegionSelected:false,regionText:'当前区域：全球'},
+    onCommand(command,auth){
+      events.push(command);
+      if(command!=='ADS_SELECT_US')return;
+      if(!attempts++)return {success:false,error:'商品推广当前区域入口未就绪',retryable:true};
+      Object.assign(auth,{usRegionSelected:true,regionText:'当前区域：美国'});
+      throw Error('message port closed');
+    },
+  });
+  assert.ok((await h.tick()).adsFinishedAt);
+  assert.equal(attempts,2);
+  assert.deepEqual(events.slice(0,5),['ADS_AUTH_STATUS','ADS_SELECT_US','ADS_AUTH_STATUS','ADS_SELECT_US','ADS_AUTH_STATUS']);
+  assert.equal(h.uploads.length,1);
+});
+
+test('a dropped report cannot be replayed after a shop, name, session, marker or region change',async()=>{
+  for(const drift of ['mallId','mallName','cookieStoreId','marker','usRegionSelected']){
+    let reports=0;
+    const h=worker({onCommand(command,auth,page){
+      if(command!=='ADS_REPORTS')return;
+      reports++;
+      if(drift==='marker')page.url=adsOrigin+'/ad-list.html?wb_auto_ads=wrong';
+      else if(drift==='cookieStoreId')page.cookieStoreId='foreign';
+      else if(drift==='usRegionSelected')Object.assign(auth,{usRegionSelected:false,regionText:'当前区域：欧区'});
+      else auth[drift]='456';
+      throw Error('message port closed');
+    }});
+    assert.match((await h.tick()).adsError,/不一致|已变化|不是美国区/,drift);
+    assert.equal(reports,1,drift);
+    assert.equal(h.uploads.length,0,drift);
+  }
+});
+
+test('stable login and repeated reloads have bounded, distinct, private diagnostics',async()=>{
+  for(const login of [true,false]){
+    const h=worker({onPage:page=>({...page,status:login?'complete':'loading',
+      url:adsOrigin+'/login.html?ticket=private'})});
+    const result=await h.tick();
+    assert.match(result.adsError,login?/尚未登录.*准备推广页.*已重试 1 次/:/临时页多次跳转.*准备推广页.*已重试 2 次/);
+    assert.doesNotMatch(result.adsError,/ticket|private|https|wb_auto_ads/);
+    assert.equal(h.uploads.length,0);
+    assert.equal(h.state[autoKey].authPaused,false);
+  }
 });
 
 for (const [name, options, error, retries] of [
@@ -368,7 +510,7 @@ test('analytics retains a successful flow stage and forwards ads progress before
   assert.ok(progress.some(state => state.stage_key === 'ads' && state.current === 1 && state.total === 2 && state.unit === '天'));
 });
 
-function pageBridge(respond) {
+function pageBridge(respond,queryRegion) {
   const posts = [], progress = [], listeners = new Set();
   class Xhr extends EventTarget { open() {} send() {} }
   const location = new URL(adsOrigin + '/ad-list.html');
@@ -377,7 +519,7 @@ function pageBridge(respond) {
     fetch:async (input, init) => {
       const path = new URL(input?.url || input, adsOrigin).href.slice(adsOrigin.length);
       const body = JSON.parse(init?.body || (input instanceof Request ? await input.text() : '{}'));
-      if (path.includes('query_mall_detail')) return Response.json({success:true,result:{mall_id:mall}});
+      if (path.includes('query_mall_detail')) return Response.json({success:true,result:{mall_id:mall,mall_name:'当前店'}});
       const request = {path,body,headers:plain(init?.headers || {})};
       posts.push(request);
       return respond(request);
@@ -392,7 +534,7 @@ function pageBridge(respond) {
   const context = vm.createContext({
     URL, URLSearchParams, Request, XMLHttpRequest:Xhr, AbortSignal, location, crypto:{randomUUID},
     window, fetch:(...args) => window.fetch(...args), performance, TextEncoder, setTimeout, clearTimeout,
-    document:{cookie:'ad_area=1; ad_site=100', querySelectorAll:() => [{offsetParent:{},innerText:region}]},
+    document:{cookie:'ad_area=1; ad_site=100', querySelectorAll:queryRegion || (() => [{offsetParent:{},innerText:region}])},
   });
   vm.runInContext(read('page-bridge.js'), context);
   const call = (command,payload) => new Promise(resolve => {
@@ -407,6 +549,24 @@ function pageBridge(respond) {
   });
   return {window,Xhr,call,posts,progress,changeShop:value => {mall = value;},changeRegion:value => {region = value;}};
 }
+
+test('daily scope checks prefer the header, wait out a redraw and reject a renamed shop',async()=>{
+  let topLookups=0,fullScans=0;
+  const h=pageBridge(()=>Response.json({success:true,result:{summary:nestedSummary(rawNet)}}),selector=>{
+    if(!selector.includes('header')){fullScans++;return [];}
+    const label=++topLookups===1?'当前区域：全球':'当前区域：美国';
+    return [{textContent:'工具栏',querySelectorAll:()=>[{offsetParent:{},innerText:label}]}];
+  });
+  const payload={dates:[today,'2026-12-02'],mallId:'123',mallName:'当前店'};
+  const result=await h.call('ADS_REPORTS',payload);
+  assert.equal(result.success,true,result.error);
+  assert.equal(h.posts.length,2);
+  assert.equal(topLookups,4);
+  assert.equal(fullScans,0);
+  const renamed=await h.call('ADS_REPORTS',{...payload,mallName:'另一店'});
+  assert.match(renamed.error,/店铺已变化/);
+  assert.equal(h.posts.length,2);
+});
 
 // Exercise the reader used by the dashboard. It prefers scaled integer val over trans_val.
 const dashboardSource = readFileSync('app/ads-dashboard.tsx', 'utf8');

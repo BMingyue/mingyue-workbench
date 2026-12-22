@@ -17,6 +17,7 @@ export interface TrackingSettings {
   decline_drop_pct: number;
   decline_min_baseline: number;
   low_stock_threshold: number;
+  activity_low_stock_threshold: number;
 }
 
 export interface TrackingSku {
@@ -59,6 +60,8 @@ export interface TrackingProduct {
   hasLowStock: boolean | null;
   hasLowActivityStock: boolean | null;
   stockThreshold: number | null;
+  activityStockThreshold?: number | null;
+  lowActivityStockSkus?: {skcId: string; skuId: string; remainingStock: number}[];
   activityStatus: string | null;
   activityStatusLabel: string | null;
   acceleratorStatus: string | null;

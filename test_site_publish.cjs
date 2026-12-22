@@ -275,7 +275,7 @@ const fixtureHtml = `<!doctype html><html><body>
 </body></html>`;
 
 async function fixture(browser, app, tabId, options = {}) {
-  const context = await browser.newContext();
+  const context = await browser.newContext({viewport: options.viewport});
   const page = await context.newPage();
   await context.route('https://**.temu.com/**', route => route.fulfill({
     status: 200, contentType: 'text/html; charset=utf-8', body: fixtureHtml
@@ -385,6 +385,17 @@ async function fixture(browser, app, tabId, options = {}) {
       }, 150);
     };
   }, options);
+  if (options.nativeEmpty) {
+    await page.evaluate(() => {
+      const form = document.querySelector('#native-search');
+      form.querySelector('input').placeholder = '请输入SKC ID';
+      form.insertAdjacentHTML('beforeend', '<button type="button" class="clear">×</button>');
+      form.querySelector('button').addEventListener('click', () => {
+        form.querySelector('div')?.remove();
+        form.insertAdjacentHTML('beforeend', '<div>暂无数据</div>');
+      });
+    });
+  }
   if (options.toolbox) {
     await page.addScriptTag({path: EXT + 'workbench-panel-drag.js'});
     await page.addScriptTag({path: EXT + 'workbench-panel-manager.js'});
@@ -402,15 +413,202 @@ async function withChrome(callback) {
   try { await callback(browser); } finally { await browser.close(); }
 }
 
-async function startPanel(page, ids, dryRun = false) {
+async function startPanel(page, ids, dryRun = false, concurrency = 1) {
   await page.locator('#wbSitePublishRoot [data-act="show"]').click();
   await page.locator('#wbsp-ids').fill(ids.join('\n'));
-  await page.locator('#wbsp-concurrency').fill('1');
+  await page.locator('#wbsp-concurrency').fill(String(concurrency));
   await page.locator('#wbsp-delay').fill('0');
   await page.locator('#wbsp-retry').fill('0');
   await page.locator('#wbsp-dry-run').setChecked(dryRun);
   await page.locator('#wbSitePublishRoot [data-act="start"]').click();
 }
+
+async function waitForCompletion(page) {
+  await page.waitForFunction(() =>
+    document.querySelector('#wbSitePublishRoot [data-role="status-text"]').textContent.includes('处理完成'));
+  return page.evaluate(() => window.fixture);
+}
+
+test('640px goods list filters never take the place of the customer service SKC popup', async () => {
+  await withChrome(async browser => {
+    const {page} = await fixture(browser, coordinator(), 1);
+    await page.setViewportSize({width: 640, height: 800});
+    assert.equal(new URL(page.url()).pathname, '/goods/list');
+    await page.evaluate(() => {
+      const form = document.querySelector('#native-search');
+      form.querySelector('input').placeholder = '请输入SKC ID';
+      form.insertAdjacentHTML('beforeend', '<button type="button" class="clear">×</button><table><tr><td hidden>暂无数据</td></tr></table>');
+      form.querySelector('.clear').onclick = () => window.fixture.steps.push('清空筛选');
+      form.querySelector('button').addEventListener('click', () => { form.querySelector('td').hidden = false; });
+    });
+    await startPanel(page, ['574510702238', '573860520141']);
+    const result = await waitForCompletion(page);
+    assert.equal(result.nativeQueries, 0);
+    assert.equal(await page.locator('#native-search input').inputValue(), '');
+    assert.deepEqual(result.steps, ['客服', '联系官方客服', '自助工具', '商品发布到站点', '发商品', '发商品']);
+    assert.deepEqual(result.consulted, ['574510702238', '573860520141']);
+  });
+});
+
+test('chat-dialog history with a delisting title and close button is left intact', async () => {
+  await withChrome(async browser => {
+    const {page} = await fixture(browser, coordinator(), 1);
+    await page.evaluate(() => {
+      document.querySelector('#chat').hidden = false;
+      const messages = document.querySelector('#messages');
+      messages.insertAdjacentHTML('beforeend',
+        '<div class="chat-dialog"><span>发送下架商品信息</span><button>×</button>申请下架</div>');
+      messages.querySelector('button').onclick = () => window.fixture.steps.push('关闭历史');
+    });
+    await startPanel(page, ['578933861948']);
+    const result = await waitForCompletion(page);
+    assert.deepEqual(result.steps, ['自助工具', '商品发布到站点', '发商品']);
+    assert.deepEqual(result.consulted, ['578933861948']);
+  });
+});
+
+test('unusable SKC fields and multi-field filter dialogs cannot intercept a search', async () => {
+  await withChrome(async browser => {
+    const {page} = await fixture(browser, coordinator(), 1);
+    await page.evaluate(() => {
+      document.querySelector('#chat').hidden = false;
+      const decoys = [
+        '<input readonly placeholder="请输入完整SKC ID">',
+        '<input disabled placeholder="请输入SKC ID">',
+        '<input placeholder="请输入SKC ID"><input><input>',
+        '<div class="goods-filter"><input placeholder="请输入SKC ID"></div>'
+      ];
+      for (const fields of decoys) {
+        const dialog = document.createElement('section');
+        dialog.setAttribute('role', 'dialog');
+        dialog.innerHTML = fields + '<button>查询</button><button>×</button>';
+        dialog.onclick = () => window.fixture.steps.push('误点');
+        document.body.prepend(dialog);
+      }
+    });
+    await startPanel(page, ['4333']);
+    const result = await waitForCompletion(page);
+    assert.deepEqual(result.steps, ['自助工具', '商品发布到站点', '发商品']);
+    assert.deepEqual(result.consulted, ['4333']);
+  });
+});
+
+test('Beast MDL search closes via a bare SVG and never clicks the input clear icon', async () => {
+  await withChrome(async browser => {
+    const {page} = await fixture(browser, coordinator(), 1, {missing: '4333'});
+    await page.evaluate(() => {
+      const dialog = document.querySelector('#search');
+      dialog.removeAttribute('role');
+      dialog.className = 'MDL_container';
+      dialog.style.position = 'relative';
+      document.querySelector('#close-search').remove();
+      document.querySelector('#query').textContent = '搜索';
+      const input = dialog.querySelector('input');
+      input.insertAdjacentHTML('afterend', '<button hidden class="IPT_clear close">×</button>');
+      input.oninput = () => { input.nextElementSibling.hidden = false; };
+      input.nextElementSibling.onclick = () => window.fixture.steps.push('清空输入');
+      dialog.insertAdjacentHTML('beforeend', `<svg data-testid="beast-core-icon-close" width="18" height="18"
+        style="position:absolute;top:0;right:0"><path d="M0 0L18 18"/></svg>`);
+      dialog.querySelector('svg').addEventListener('click', () => {
+        window.fixture.steps.push('关闭 SVG');
+        dialog.hidden = true;
+      });
+    });
+    await startPanel(page, ['4333', '4444']);
+    const result = await waitForCompletion(page);
+    assert.deepEqual(result.steps.slice(4), ['发商品', '关闭 SVG', '发商品']);
+    assert.deepEqual(result.consulted, ['4444']);
+    assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /未查到 SKC 4333（暂无相关商品）/);
+  });
+});
+
+test('a stuck search preserves the missing SKC and waits past an old empty state on reuse', async () => {
+  await withChrome(async browser => {
+    const {page} = await fixture(browser, coordinator(), 1, {missing: '4333'});
+    await page.evaluate(() => {
+      document.querySelector('#close-search').onclick = () => window.fixture.steps.push('关闭无效');
+      const query = document.querySelector('#query');
+      const original = query.onclick;
+      query.onclick = () => {
+        if (window.fixture.queried.length === 0) return original();
+        // No loading indicator. The same empty node stays on screen until the response.
+        setTimeout(original, 250);
+      };
+    });
+    await startPanel(page, ['4333', '4444']);
+    const result = await waitForCompletion(page);
+    assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /未查到 SKC 4333（暂无相关商品）/);
+    assert.deepEqual(result.steps.slice(4), ['发商品', '关闭无效']);
+    assert.deepEqual(result.consulted, ['4444']);
+  });
+});
+
+test('unchanged empty results settle without a spinner and a second close control works', async () => {
+  await withChrome(async browser => {
+    const {page} = await fixture(browser, coordinator(), 1);
+    await page.evaluate(() => {
+      const dialog = document.querySelector('#search');
+      document.querySelector('#empty').hidden = false;
+      document.querySelector('#query').onclick = () => window.fixture.queried.push(dialog.querySelector('input').value);
+      dialog.insertAdjacentHTML('beforeend', `<button id="first-close">
+        <svg data-testid="beast-core-modal-icon-close" width="20" height="20"></svg></button>`);
+      document.querySelector('#first-close').onclick = () => window.fixture.steps.push('首次关闭无效');
+      dialog.querySelector('input').insertAdjacentHTML('afterend', '<button id="adjacent">×</button>');
+      document.querySelector('#adjacent').onclick = () => window.fixture.steps.push('误清空');
+    });
+    await startPanel(page, ['4333']);
+    const result = await waitForCompletion(page);
+    assert.deepEqual(result.steps.slice(4), ['发商品', '首次关闭无效', '关闭搜索']);
+    assert.deepEqual(result.queried, ['4333']);
+    assert.deepEqual(result.consulted, []);
+    assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /未查到 SKC 4333（暂无相关商品）/);
+  });
+});
+
+test('three narrow workers process 29 SKCs once each without touching the goods list search', async () => {
+  await withChrome(async browser => {
+    const app = coordinator();
+    const {page} = await fixture(browser, app, 1);
+    const ids = Array.from({length: 29}, (_, index) => String(574510702238 + index));
+    await startPanel(page, ids, false, 3);
+    await page.waitForFunction(() => window.fixture.replies.includes('SITE_PUBLISH_START'));
+    assert.equal(app.created.length, 3);
+    const workers = await Promise.all(app.created.map(tab => fixture(browser, app, tab.id, {
+      viewport: {width: 640, height: 800}, nativeEmpty: true
+    })));
+    await waitForCompletion(page);
+    const results = await Promise.all(workers.map(worker => worker.page.evaluate(() => window.fixture)));
+    assert.deepEqual(results.map(result => result.nativeQueries), [0, 0, 0]);
+    assert.deepEqual(results.flatMap(result => result.queried).sort(), ids);
+    assert.deepEqual(results.flatMap(result => result.consulted).sort(), ids);
+    assert.deepEqual(app.saved[PENDING], []);
+  });
+});
+
+test('five failures across three workers keep all 29 IDs available without flooding the log', async () => {
+  await withChrome(async browser => {
+    const app = coordinator();
+    const {page} = await fixture(browser, app, 1);
+    const ids = Array.from({length: 29}, (_, index) => String(574510702238 + index));
+    await startPanel(page, ids, false, 3);
+    await page.waitForFunction(() => window.fixture.replies.includes('SITE_PUBLISH_START'));
+    assert.equal(app.created.length, 3);
+    const runId = new URL(app.created[0].url).searchParams.get('wb_site_publish_run');
+    const call = app.session(runId);
+    for (const tab of app.created) await call('WORKER_REGISTER', {}, tab.id);
+    for (const index of [0, 1, 2, 0, 1]) {
+      const tab = app.created[index];
+      const {id} = await call('WORKER_CLAIM', {}, tab.id);
+      await call('WORKER_REPORT', {id, ok: false, message: `未查到 SKC ${id}（暂无相关商品）`}, tab.id);
+    }
+    await page.locator('#wbSitePublishRoot [data-act="keep-failed"]').click();
+    const log = await page.locator('#wbSitePublishRoot [data-role="log"]').textContent();
+    assert.match(log, /连续失败 5 次/);
+    for (const id of ids.slice(0, 5)) assert.ok(log.includes(`未查到 SKC ${id}（暂无相关商品）`));
+    assert.ok(!log.includes(ids.at(-1)));
+    assert.deepEqual((await page.locator('#wbsp-ids').inputValue()).split('\n'), ids);
+  });
+});
 
 test('Chrome follows the official self-help flow, validates each SKC and recovers an expired link', async () => {
   await withChrome(async browser => {

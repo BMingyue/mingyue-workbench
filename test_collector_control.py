@@ -1,6 +1,9 @@
+import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import collector_control
 
@@ -16,6 +19,67 @@ class CollectorControlIsolationTests(unittest.TestCase):
     def client(self, client_id, mall_id, browser):
         return {'client_id': client_id, 'mall_id': mall_id, 'browser': browser,
                 'store_name': 'shop-' + mall_id[-2:], 'version': '0.15.0', 'claim': True}
+
+    def test_progress_defers_backups_but_claim_and_finish_are_durable(self):
+        client = self.client('chromeclient1', '10001', 'Chrome')
+        command_id = collector_control.request(self.data, {'mall_id': '10001'})['command_id']
+        backup = self.data / 'collector-control.bak'
+        progress = {**client, 'claim': False, 'progress_id': command_id}
+        with patch.object(collector_control.os, 'fsync') as sync, \
+             patch.object(collector_control.time, 'monotonic', return_value=100) as clock:
+            collector_control.bridge(self.data, client)
+            self.assertEqual(sync.call_count, 2)
+            initial = backup.read_bytes()
+            for percent in range(1, 21):
+                collector_control.bridge(self.data, {**progress, 'progress_state': {'percent': percent}})
+            self.assertEqual(backup.read_bytes(), initial)
+            self.assertEqual(sync.call_count, 2)
+            self.assertEqual(json.loads((self.data / 'collector-control.json').read_bytes())
+                             ['commands'][0]['progress_state']['percent'], 20)
+            clock.return_value = 131
+            collector_control.bridge(self.data, progress)
+            self.assertEqual(sync.call_count, 3)
+            self.assertEqual(json.loads(backup.read_bytes())['commands'][0]['status'], 'running')
+            collector_control.bridge(self.data, {**client, 'claim': False, 'finished_id': command_id})
+            self.assertEqual(sync.call_count, 5)
+            collector_control.set_auto_policy(self.data, {'enabled': False})
+            self.assertEqual(sync.call_count, 7)
+
+    def test_response_reuses_bytes_and_expires_even_without_a_write(self):
+        client = self.client('chromeclient1', '10001', 'Chrome')
+        collector_control.bridge(self.data, client)
+        first = collector_control.response(self.data)
+        with patch.object(Path, 'read_bytes', side_effect=AssertionError('unexpected I/O')), \
+             patch.object(collector_control, '_decode', side_effect=AssertionError('unexpected decode')):
+            self.assertIs(collector_control.response(self.data), first)
+            user_copy = collector_control.read(self.data)
+            user_copy['clients'].clear()
+            self.assertIn(client['client_id'], collector_control.read(self.data)['clients'])
+            future = datetime.now(timezone.utc) + timedelta(seconds=121)
+            with patch.object(collector_control.time, 'time', return_value=future.timestamp()), \
+                 patch.object(collector_control, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = future
+                tag, body = collector_control.response(self.data)
+        self.assertNotEqual(first[0], tag)
+        self.assertFalse(json.loads(body)['clients'][client['client_id']]['online'])
+        path = self.data / 'collector-control.json'
+        path.write_bytes(b'{}')
+        self.assertEqual(json.loads(collector_control.response(self.data)[1])['clients'], {})
+
+    def test_response_expires_when_cancel_window_closes(self):
+        client = self.client('chromeclient1', '10001', 'Chrome')
+        request = collector_control.request(self.data, {'mall_id': '10001'})
+        collector_control.bridge(self.data, client)
+        collector_control.cancel(self.data, request)
+        first, raw = collector_control.response(self.data)
+        self.assertEqual(json.loads(raw)['commands'][0]['status'], 'running')
+        future = datetime.now(timezone.utc) + timedelta(seconds=21)
+        with patch.object(collector_control.time, 'time', return_value=future.timestamp()), \
+             patch.object(collector_control, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = future
+            tag, body = collector_control.response(self.data)
+        self.assertNotEqual(first, tag)
+        self.assertEqual(json.loads(body)['commands'][0]['status'], 'cancelled')
 
     def test_each_browser_only_claims_its_own_store(self):
         collector_control.request(self.data, {'mall_id': '10001'})

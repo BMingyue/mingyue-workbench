@@ -36,6 +36,9 @@ ICON_CANDIDATES = (
 )
 
 _EVAL_LOCK = threading.Lock()
+_TRIGGER_LOCK = threading.Lock()
+_TRIGGER_PENDING = {}
+_TRIGGER_WORKER = None
 _MONITOR_LOCK = threading.Lock()
 _MONITOR_STARTED = False
 _RUNTIME_STATUS = {
@@ -623,16 +626,35 @@ def send_test_notification(connect, mall_id='', dispatch_fn=None):
     return {'success': True, 'message': '已向 Windows 发送一条测试通知，请留意屏幕右下角通知横幅'}
 
 
-def trigger_check_async(connect, mall_id=None):
-    """Trigger immediate non-blocking evaluation when new shop_alerts arrive."""
-    def _worker():
-        try:
-            evaluate_and_notify(connect, mall_id=mall_id)
-        except Exception as exc:
-            _RUNTIME_STATUS['lastDispatchError'] = str(exc)[:240]
-            _RUNTIME_STATUS['lastErrorEpoch'] = time.monotonic()
+def _run_pending_checks():
+    global _TRIGGER_WORKER
+    while True:
+        # Coalesce simultaneous uploads without delaying a busy shop indefinitely.
+        time.sleep(0.15)
+        with _TRIGGER_LOCK:
+            batch = list(_TRIGGER_PENDING.values())
+            _TRIGGER_PENDING.clear()
+        for connect, mall_id in batch:
+            try:
+                evaluate_and_notify(connect, mall_id=mall_id)
+            except Exception as exc:
+                _RUNTIME_STATUS['lastDispatchError'] = str(exc)[:240]
+                _RUNTIME_STATUS['lastErrorEpoch'] = time.monotonic()
+        with _TRIGGER_LOCK:
+            if not _TRIGGER_PENDING:
+                _TRIGGER_WORKER = None
+                return
 
-    threading.Thread(target=_worker, daemon=True, name='mingyue-notify-trigger').start()
+
+def trigger_check_async(connect, mall_id=None):
+    """Schedule at most one outstanding check per database and shop."""
+    global _TRIGGER_WORKER
+    with _TRIGGER_LOCK:
+        _TRIGGER_PENDING[id(connect), mall_id] = (connect, mall_id)
+        if _TRIGGER_WORKER is None:
+            worker = threading.Thread(target=_run_pending_checks, daemon=True, name='mingyue-notify-trigger')
+            worker.start()
+            _TRIGGER_WORKER = worker
 
 
 def start_background_monitor(connect, interval_seconds=15):

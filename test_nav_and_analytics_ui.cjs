@@ -372,7 +372,13 @@ async function run() {
     await adsCharts.nth(0).locator('.recharts-line-curve').first().waitFor({state:'attached'});
     await adsCharts.nth(1).locator('.recharts-area-area').first().waitFor({state:'attached'});
     await adsCharts.nth(1).locator('.recharts-bar-rectangle').first().waitFor({state:'attached'});
-    for (const chart of await adsCharts.all()) await darkMatte(chart);
+    for (const chart of await adsCharts.all()) {
+      const style = await chart.evaluate(element => {
+        const computed = getComputedStyle(element);
+        return [computed.backgroundColor, computed.boxShadow, computed.backdropFilter];
+      });
+      assert.deepEqual(style, ['rgba(0, 0, 0, 0)', 'none', 'none']);
+    }
     await adsCompareBar.getByLabel('推广对比时刻', {exact: true}).selectOption('full');
     await getText('对比 昨日全天：¥110.00', ads).waitFor();
     await adsCompareBar.getByLabel('推广对比日期', {exact: true}).selectOption('none');
@@ -410,7 +416,7 @@ async function run() {
     const tooltip = charts.first().locator('.recharts-default-tooltip');
     await tooltip.waitFor({state: 'attached'});
     await darkMatte(tooltip);
-    result.checks.push('四套主题均使用主题色哑光载体，深色图表网格和提示框使用宣纸配色');
+    result.checks.push('四套主题使用主题色，深色图表底部透明，提示框保留实底');
 
     await button('下一时段').click();
     assert.equal(await selectTime.inputValue(), '下午');

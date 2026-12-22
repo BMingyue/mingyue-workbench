@@ -9,6 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import activity_jobs
+import backend
+import dashboard_cache
 import collector
 import collector_control
 import patrol_health
@@ -117,6 +119,58 @@ class ProductTrackingAndInventoryTests(unittest.TestCase):
             "money": money,
         }
 
+    def test_activity_threshold_per_shop_invalidates_only_its_dashboard_and_hot_stock(self):
+        with patch.object(backend, "DATA", self.db_path.parent):
+            backend.init()
+
+        def revisions():
+            with self.connect() as db:
+                return tuple(dashboard_cache.revision(db, shop, dashboard_cache.PATROL_DATASETS)
+                             for shop in (self.mall, self.other_mall))
+
+        for invalid in [True, 0, 501, 1.5, "3"]:
+            with self.assertRaises(ValueError):
+                product_tracking.save_settings({"mall_id": self.mall, "activity_low_stock_threshold": invalid},
+                                               self.connect)
+        self._seed_products([{"spuId": str(n), "skcId": str(n * 10), "skuId": str(n * 100),
+                              "availableStock": 50, "onSale": True} for n in range(1, 5)])
+        self._seed_activities([
+            {"spuId": str(n), "skcId": str(n * 10), "skuId": str(n * 100), "enrollId": str(n),
+             "siteId": "100", "siteName": "美国站", "activityName": "清仓", "statusKey": "active",
+             "sessionStatus": 2, "activityStock": 5, "remainingStock": remaining,
+             "dailyPrice": 30.0, "activityPrice": 24.0}
+            for n, remaining in enumerate([5, 4, 2, 0], 1)])
+        for n in range(1, 5):
+            product_tracking.save_mark({"mall_id": self.mall, "spu_id": str(n), "tag_mode": "force_hot"},
+                                       self.connect)
+
+        def check_alerts(limit, expected):
+            snap = patrol_health.snapshot(self.connect, self.mall, now=self.now)
+            inventory = snap["inventoryMonitoring"]
+            self.assertEqual((inventory["stockThreshold"], inventory["activityStockThreshold"]), (10, limit))
+            self.assertEqual([item["spuId"] for item in inventory["items"]], expected)
+            hot = {item["spuId"]: item["hotActivityStockText"] for item in snap["health"]["items"]
+                   if patrol_health.HOT_ACTIVITY_STOCK in item.get("hotReasons", [])}
+            self.assertEqual(set(hot), set(expected))
+            if "3" in hot:
+                self.assertIn(f"不足 {limit} 件", hot["3"])
+
+        check_alerts(10, ["4", "3", "2"])
+        before = revisions()
+        product_tracking.save_settings({"mall_id": self.mall, "activity_low_stock_threshold": 3}, self.connect)
+        after = revisions()
+        self.assertNotEqual(before[0], after[0])
+        self.assertEqual(before[1], after[1])
+        check_alerts(3, ["4", "3"])
+        product_tracking.save_settings({"mall_id": self.mall, "activity_low_stock_threshold": 1}, self.connect)
+        check_alerts(1, ["4"])
+        with self.connect() as db:
+            self.assertEqual(product_tracking.get_settings(db, self.mall)["activity_low_stock_threshold"], 1)
+            self.assertEqual(product_tracking.get_settings(db, self.other_mall)["activity_low_stock_threshold"], 10)
+        product_tracking.save_settings({"mall_id": self.other_mall, "activity_low_stock_threshold": 500}, self.connect)
+        empty = patrol_health.inventory_alerts(self.connect, self.other_mall)
+        self.assertEqual((empty["items"], empty["stockThreshold"], empty["activityStockThreshold"]), ([], 10, 500))
+
     def test_stock_validation_inventory_alerts_priority_clear_and_warn_modal(self):
         # Reject invalid availableStock values on ingest
         with self.assertRaises(ValueError):
@@ -150,6 +204,8 @@ class ProductTrackingAndInventoryTests(unittest.TestCase):
         self.assertIn("尚未采集到店铺可售库存", inv0["gap"])
         self.assertEqual(len(inv0["items"]), 1)
         self.assertEqual(inv0["items"][0]["stockTypes"], ["activity"])
+        entry, = inv0["items"][0]["lowActivityStockSkus"]
+        self.assertEqual((entry["activityStock"], entry["remainingStock"], entry["activityName"]), (15, 6, "圣诞85折"))
         self.assertEqual(inv0["warehousePendingCount"], 0)
         # Activity-only low stock alone does not unexpectedly flip legacy warnModal
         self.assertFalse(snap0["warnModal"])
@@ -187,7 +243,8 @@ class ProductTrackingAndInventoryTests(unittest.TestCase):
             "alert_key": alert_202["alertKey"], "spu_id": "202", "note": "正在补货",
         }, self.connect, now=self.now)
         snap_cleared = patrol_health.snapshot(self.connect, self.mall, now=self.now)
-        self.assertTrue(snap_cleared["inventoryMonitoring"]["items"][0]["cleared"])
+        self.assertEqual([(row["spuId"], row["cleared"]) for row in snap_cleared["inventoryMonitoring"]["items"]],
+                         [("201", False), ("202", True)])
         self.assertEqual(snap_cleared["inventoryMonitoring"]["warehousePendingCount"], 1)
 
         # Drop 202 stock 7 -> 4: remains cleared
@@ -198,7 +255,8 @@ class ProductTrackingAndInventoryTests(unittest.TestCase):
              "onSale": True, "availableStock": 4, "stockSource": "temu_catalog_sku_stock_v1"},
         ], observed="2026-12-05T03:30:00+00:00", batch_id="p_with_stock_2")
         snap_drop = patrol_health.snapshot(self.connect, self.mall, now=self.now)
-        self.assertTrue(snap_drop["inventoryMonitoring"]["items"][0]["cleared"])
+        self.assertEqual([(row["spuId"], row["cleared"]) for row in snap_drop["inventoryMonitoring"]["items"]],
+                         [("201", False), ("202", True)])
 
         # Drop 202 stock 4 -> 0 (sold out): must re-alert!
         self._seed_products([
@@ -208,6 +266,7 @@ class ProductTrackingAndInventoryTests(unittest.TestCase):
              "onSale": True, "availableStock": 0, "stockSource": "temu_catalog_sku_stock_v1"},
         ], observed="2026-12-05T03:40:00+00:00", batch_id="p_with_stock_3")
         snap_zero = patrol_health.snapshot(self.connect, self.mall, now=self.now)
+        self.assertEqual(snap_zero["inventoryMonitoring"]["items"][0]["spuId"], "202")
         self.assertFalse(snap_zero["inventoryMonitoring"]["items"][0]["cleared"])
         self.assertEqual(snap_zero["inventoryMonitoring"]["warehousePendingCount"], 2)
 

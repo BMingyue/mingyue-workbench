@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import launcher
@@ -45,7 +47,8 @@ class SupervisorIdentityTests(unittest.TestCase):
 
     @patch.object(launcher.subprocess, 'run')
     def test_scheduled_supervisor_is_requested(self, run):
-        run.return_value = Mock(returncode=0)
+        xml = f'<Task><Arguments>"{launcher.SUPERVISOR.resolve()}"</Arguments></Task>'.encode('utf-8')
+        run.side_effect = [Mock(returncode=0, stdout=xml), Mock(returncode=0)]
         self.assertTrue(launcher.request_scheduled_supervisor())
         self.assertEqual(
             run.call_args.args[0],
@@ -54,8 +57,27 @@ class SupervisorIdentityTests(unittest.TestCase):
 
     @patch.object(launcher.subprocess, 'run')
     def test_missing_scheduled_task_allows_fallback(self, run):
-        run.return_value = Mock(returncode=1)
+        run.return_value = Mock(returncode=1, stdout=b'')
         self.assertFalse(launcher.request_scheduled_supervisor())
+
+    @patch.object(launcher.time, 'sleep')
+    @patch.object(launcher.subprocess, 'Popen')
+    @patch.object(launcher, 'request_scheduled_supervisor', return_value=True)
+    @patch.object(launcher, 'supervisor_running', return_value=False)
+    def test_ensure_supervisor_falls_back_when_scheduled_task_exits(self, _running, _req, popen, _sleep):
+        with tempfile.TemporaryDirectory() as tmp:
+            mode = launcher.ensure_supervisor_started(Path(tmp), 0, verify_timeout=0.0)
+        self.assertEqual(mode, 'direct')
+        popen.assert_called_once()
+
+    @patch.object(launcher.subprocess, 'Popen')
+    @patch.object(launcher, 'request_scheduled_supervisor', return_value=True)
+    @patch.object(launcher, 'supervisor_running', side_effect=[False, True])
+    def test_ensure_supervisor_accepts_running_scheduled_task(self, _running, _req, popen):
+        with tempfile.TemporaryDirectory() as tmp:
+            mode = launcher.ensure_supervisor_started(Path(tmp), 0, verify_timeout=1.0)
+        self.assertEqual(mode, 'scheduled')
+        popen.assert_not_called()
 
 
 if __name__ == '__main__':

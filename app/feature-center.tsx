@@ -1,4 +1,5 @@
 'use client';
+import {TaskSwitch} from './task-controls';
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 
@@ -66,14 +67,13 @@ export default function FeatureCenter({ preferredMall = '', open }: { preferredM
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   const currentShop = useMemo(() => shops.find((shop) => String(shop.mall_id) === mall), [shops, mall]);
+  const [mode, setMode] = useState<'sales' | 'prices'>('sales');
   return <div className="feature-center">
-    {open && <section className="panel"><div className="sectionhead"><div><h2>流量加速器</h2><p>通过统一工作台插件打开实际操作面板，先核对规则和只读扫描，再按需提交开启。</p></div><span className="tag">已整合 v1.0.7</span></div><Button onClick={() => open('traffic-accelerator')}>进入流量加速器</Button></section>}
-    <div className="banner">
-      <span><strong>本地只读运营辅助</strong><br />使用当前浏览器对应店铺已经采集到本机的数据。核查结果不会自动报名活动、调价、加入加速器或下架商品。</span>
-    </div>
     {error && <div className="banner danger">{error}</div>}
     <section className="panel">
-      <div className="sectionhead"><div><h2>分析范围</h2><p>每个浏览器只处理自己当前登录店铺的数据，不按手机号绑定。</p></div><span className="tag green">本地计算</span></div>
+      <div className="sectionhead"><div><h2>本地运营核查</h2><p>仅读取所选店铺的本地数据，不会向平台提交操作。</p></div>
+        {open && <Button variant="ghost" onClick={() => open('traffic-accelerator')}>前往流量加速器 →</Button>}
+      </div>
       <div className="filterbar">
         <select aria-label="运营辅助店铺" value={mall} onChange={(event) => setMall(event.target.value)}>
           <option value="">选择店铺</option>
@@ -86,7 +86,10 @@ export default function FeatureCenter({ preferredMall = '', open }: { preferredM
       {catalog && <div className="metricgrid"><div><strong>{catalog.productCount || 0}</strong><span>本地商品款数</span></div><div><strong>{(catalog.products || []).reduce((sum: number, item: Row) => sum + (item.skus?.length || 0), 0)}</strong><span>本地 SKU 数</span></div><div><strong>{(catalog.products || []).filter((item: Row) => item.isActive).length}</strong><span>本地显示在售</span></div></div>}
     </section>
 
-    <section className="panel">
+    <TaskSwitch label="核查项目" value={mode} onChange={setMode} options={[
+      {id: 'sales', title: '零销量候选'}, {id: 'prices', title: '活动价格与资格'},
+    ]}/>
+    <section className="panel" data-task hidden={mode !== 'sales'}>
       <div className="sectionhead"><div><h2>零销量候选核查</h2><p>只有订单回执完整覆盖所选日期时才给出候选，结果仍需人工核对。</p></div><span className="tag">只读</span></div>
       <div className="feature-date-grid">
         {[
@@ -105,7 +108,7 @@ export default function FeatureCenter({ preferredMall = '', open }: { preferredM
       </>}
     </section>
 
-    <section className="panel">
+    <section className="panel" data-task hidden={mode !== 'prices'}>
       <div className="sectionhead"><div><h2>活动价格与加速器资格预览</h2><p>检查本地活动价、日常价、折扣和申报价缺失；目标价仅供人工核对。</p></div><span className="tag amber">不会提交平台</span></div>
       <Button disabled={!mall || !!busy} onClick={() => run('promotion')}>{busy === 'promotion' ? '检查中…' : '读取本地活动数据'}</Button>
       {promotion && <>

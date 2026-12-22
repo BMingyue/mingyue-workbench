@@ -25,6 +25,7 @@ SETTING_RANGES = {
     "decline_drop_pct": (35, 10, 90),
     "decline_min_baseline": (2.0, 0.5, 500),
     "low_stock_threshold": (10, 1, 500),
+    "activity_low_stock_threshold": (10, 1, 500),
 }
 DEFAULT_SETTINGS = {key: bounds[0] for key, bounds in SETTING_RANGES.items()}
 EMPTY_MARK = {"tag_mode": "auto", "custom_label": "", "note": "", "pinned": False, "updated_at": ""}
@@ -426,17 +427,33 @@ def _badge(product, sales, complete, today, settings, mark):
             "latestOrderDate": max(sales).isoformat() if sales else None}
 
 
-def lightweight_badges(db, mall, products, now):
+def _shop_orders(db, mall, today, views):
+    def load():
+        return _load_orders(db, mall, today, store=True)
+
+    if views is None:
+        return load()
+    return views.aggregate(db, mall, "orders", today.isoformat(), load)
+
+
+def lightweight_badges(db, mall, products, now, *, views=None):
     today = now.astimezone(BEIJING).date()
-    sales, _, _ = _load_orders(db, mall, today, targets={p["spuId"] for p in products})
+    if views is None:
+        sales, _, _ = _load_orders(db, mall, today, targets={p["spuId"] for p in products})
+    else:
+        sales, _, _ = _shop_orders(db, mall, today, views)
     settings, marks, complete = get_settings(db, mall), _marks(db, mall), _complete_days(db, mall, today)
-    return {p["spuId"]: _badge(p, sales[p["spuId"]], complete, today, settings, marks.get(p["spuId"], EMPTY_MARK))
+    return {p["spuId"]: _badge(p, sales.get(p["spuId"], {}), complete, today, settings, marks.get(p["spuId"], EMPTY_MARK))
             for p in products}
 
 
-def _catalog(db, mall, now, spu=None):
+def _catalog(db, mall, now, spu=None, *, refresh=None):
     # Reuse the current-product rules against the same SQLite read snapshot.
-    state = product_operations.state(lambda: nullcontext(db), mall, now, include_tracking=False, spu_id=spu)
+    if refresh is not None and refresh.views is not None and spu is None:
+        state = product_operations.dashboard_view(lambda: nullcontext(db), mall, now, refresh)
+    else:
+        state = product_operations.state(lambda: nullcontext(db), mall, now, include_tracking=False,
+                                         spu_id=spu, refresh=refresh)
     return {p["spuId"]: p for group in ("products", "trash", "pending") for p in state[group]}
 
 
@@ -462,7 +479,7 @@ def _identity(product, first_attention, today):
         "categoryName", "matchedPresetName", "platformCategoryName",
         "siteJoinDate", "productCreatedDate", "productAgeDate", "productAgeSource", "productAgeDays",
         "minDeclaredPrice", "maxDeclaredPrice", "minAvailableStock", "totalAvailableStock",
-        "hasLowStock", "hasLowActivityStock", "stockThreshold",
+        "hasLowStock", "hasLowActivityStock", "stockThreshold", "activityStockThreshold",
         "activityStatus", "activityStatusLabel", "acceleratorStatus", "acceleratorStatusLabel",
         "trafficAttentionStatus", "trafficAttentionLabel")} | {
         "skuIds": sorted({str(sku["skuId"]) for sku in skus if sku.get("skuId")}),
@@ -508,7 +525,7 @@ def _overview_range(today, start_date, end_date):
     return start, end, False
 
 
-def overview(connect, mall, now=None, start_date=None, end_date=None):
+def overview(connect, mall, now=None, start_date=None, end_date=None, *, refresh=None, sanctuary=False):
     mall = _identifier(mall, "店铺")
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(BEIJING).date()
@@ -516,9 +533,25 @@ def overview(connect, mall, now=None, start_date=None, end_date=None):
     with connect() as db:
         if not db.in_transaction:
             db.execute("BEGIN")
-        catalog = _catalog(db, mall, now)
-        sales, store, active = _load_orders(db, mall, today, store=True)
+        catalog = _catalog(db, mall, now, refresh=refresh)
+        sales, store, active = _shop_orders(db, mall, today, refresh.views if refresh else None)
         settings, marks, complete = get_settings(db, mall), _marks(db, mall), _complete_days(db, mall, today)
+        if sanctuary:
+            # Only products with sales or a manual mark can qualify. Skip daily
+            # flow, ads, price series and sparklines for the patrol widget.
+            products = []
+            for spu in sorted(sales.keys() | marks.keys()):
+                product = catalog.get(spu, {})
+                if product.get("saleStatus") in ("delisted", "passive_delisted"):
+                    continue
+                badge = _badge(product, sales.get(spu, {}), complete, today, settings, marks.get(spu, EMPTY_MARK))
+                if not badge["isHot"] and max(badge["yesterdayOrders"], badge["peakDayOrders"]) < 50:
+                    continue
+                products.append({"spuId": spu, "title": product.get("title"), "saleStatus": product.get("saleStatus"),
+                                 "images": (product.get("images") or [])[:1],
+                                 **{k: badge[k] for k in ("isHot", "yesterdayOrders", "orders7d",
+                                                         "peakDayOrders", "decline")}})
+            return {"success": True, "mallId": mall, "generatedAt": now.isoformat(), "products": products}
         flow_by_spu = _load_flow(db, mall, today)
         first_attention = _first_attention_dates(db, mall)
         series, summary = _store_prices(store, active, _load_ads(db, mall, today), today)

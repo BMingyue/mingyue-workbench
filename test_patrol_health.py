@@ -74,6 +74,130 @@ class PatrolHealthTests(unittest.TestCase):
                                            'flowGrowDays': -1, 'flowGrowEndTime': 4102415999000,
                                            'flowGrowMode': 'long_term', 'freshness': {'stale': False}}])
 
+    def test_sold_out_reasons_with_and_without_future_enrollment(self):
+        self.product.update(activitySoldOut=True, hasLiveActivity=False, soldOutActivityNames=['清仓'],
+                            strategy={'presetMatched': True, 'hasActivityBelowBare': True,
+                                      'minActivityPrice': 10, 'hasBoostPriceSpreadTooWide': True})
+        for scheduled in (False, True):
+            reason = '活动库存已售罄（仅待生效场次）' if scheduled else '活动库存已售罄'
+            self.product.update(activityStatus='enrolled' if scheduled else 'none', activityOnlyScheduled=scheduled)
+            for boost in ('enabled', 'disabled', 'unknown'):
+                with self.subTest(scheduled=scheduled, boost=boost):
+                    self.product['acceleratorStatus'] = boost
+                    alert, = patrol.health_anomalies(self.connect, '123')
+                    expected = ['无活动却有加速器', reason] if boost == 'enabled' else [reason]
+                    self.assertEqual(alert['reasons'], expected)
+                    self.assertTrue(alert['activitySoldOut'])
+                    self.assertEqual(alert['soldOutActivityNames'], ['清仓'])
+        self.product['activityFreshness'] = {'stale': True}
+        self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'],
+                         ['活动库存已售罄（仅待生效场次）', '活动记录过期/可能误报'])
+
+    def test_only_scheduled_keeps_pending_and_legacy_accelerator_checks(self):
+        self.product.update(activityStatus='enrolled', hasLiveActivity=False, activityOnlyScheduled=True,
+                            strategy={'presetMatched': True, 'minActivityPrice': 10,
+                                      'hasBoostPriceBelowFloorOrActivity': True})
+        for boost, reason in [('enabled', '活动未生效却有加速器'), ('disabled', '有活动无加速器'),
+                              ('unknown', '加速器状态无法确认')]:
+            with self.subTest(boost=boost):
+                self.product['acceleratorStatus'] = boost
+                self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'], [reason])
+        self.product['fluxNewProductPending'] = True
+        self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.product.update(fluxNewProductPending=False, activityOnlyScheduled=False, acceleratorStatus='enabled')
+        del self.product['hasLiveActivity']
+        self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'],
+                         ['加速器申报价异常（低于活动价或底线）'])
+
+    def test_sold_out_respects_long_term_and_traffic_queues_but_keeps_hot_stock(self):
+        self.enable_long_term()
+        self.product.update(activitySoldOut=True, hasLiveActivity=False, hasLowActivityStock=True,
+                            lowActivityStockSkus=[{'skuId': '91', 'skcId': '81', 'remainingStock': 0}])
+        self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.product.update(activityStatus='enrolled', activityOnlyScheduled=True)
+        self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.product.update(accelerators=[], trafficAttentionStatus='attention',
+                            trafficAttentionFreshness={'stale': False})
+        self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.assertEqual(patrol.traffic_attention(self.connect, '123')['unclearedCount'], 1)
+        self.product['isHot'] = True
+        alert, = patrol.health_anomalies(self.connect, '123')
+        self.assertEqual(alert['reasons'], [patrol.HOT_TRAFFIC, patrol.HOT_ACTIVITY_STOCK])
+        self.assertEqual(alert['hotActivityStockText'], '活动库存已售罄（1 个规格，剩 0 件）')
+
+    def test_sold_out_realerts_only_after_confirmed_restock(self):
+        self.product.update(activitySoldOut=True, hasLiveActivity=False, acceleratorStatus='enabled',
+                            activityFreshness={'stale': False})
+        sold = self.product.copy()
+        alert, = patrol.health_anomalies(self.connect, '123')
+        patrol.clear_alert({'mall_id': '123', 'kind': 'health', 'alert_key': alert['alertKey'], 'spu_id': '1'},
+                           self.connect)
+        self.product.update(activityStatus='unknown', activityFreshness={'stale': True})
+        self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.product.update(sold)
+        self.assertTrue(patrol.health_anomalies(self.connect, '123')[0]['cleared'])
+        self.product.update(activityStatus='enrolled', activitySoldOut=False, hasLiveActivity=True)
+        self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.product.update(sold)
+        recurred, = patrol.health_anomalies(self.connect, '123')
+        self.assertEqual(recurred['alertKey'], alert['alertKey'])
+        self.assertFalse(recurred['cleared'])
+
+    def test_health_hot_then_sold_out_with_running_boost_then_other_then_cleared(self):
+        ordinary = dict(self.product, acceleratorStatus='enabled')
+        sold = dict(ordinary, spuId='2', activitySoldOut=True, acceleratorStatus='disabled')
+        running = dict(sold, spuId='3', acceleratorStatus='enabled')
+        hot = dict(sold, spuId='4', isHot=True, hasLowActivityStock=True, activityStockThreshold=1,
+                   lowActivityStockSkus=[{'remainingStock': 0}])
+        data = {'products': [ordinary, sold, running, hot]}
+        alerts = patrol.health_anomalies(self.connect, '123', data)
+        self.assertEqual([item['spuId'] for item in alerts], ['4', '3', '2', '1'])
+        self.assertEqual(alerts[0]['hotActivityStockText'], '活动库存已售罄（1 个规格，剩 0 件）')
+        with patch('product_operations.state', return_value=data):
+            for row in alerts[:2]:
+                patrol.clear_alert({'mall_id': '123', 'kind': 'health', 'spu_id': row['spuId'],
+                                    'alert_key': row['alertKey']}, self.connect)
+        alerts = patrol.health_anomalies(self.connect, '123', data)
+        self.assertEqual([item['spuId'] for item in alerts], ['2', '1', '3', '4'])
+
+    def test_inventory_key_compatible_until_thresholds_differ(self):
+        row = {'skcId': '2', 'skuId': '3', 'remainingStock': 2}
+        self.product.update(stockThreshold=10, lowActivityStockSkus=[row])
+        def item():
+            return patrol.inventory_alerts(self.connect, '123')['items'][0]
+        identity = ['1', 10, [], [('2', '3', 1)]]
+        old_key = 'inventory:' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        self.assertEqual(item()['alertKey'], old_key)
+        self.product['activityStockThreshold'] = 10
+        self.assertEqual(item()['alertKey'], old_key)
+        self.product['activityStockThreshold'] = 3
+        self.assertNotEqual(item()['alertKey'], old_key)
+        self.assertEqual(item()['stockSummary'], '活动剩余库存不足 3 件（1 个规格）')
+
+    def test_inventory_prioritizes_hot_then_sold_out_then_warehouse_zero_and_counts_pending(self):
+        def product(spu, available, counts, hot=False):
+            rows = [{'skcId': '81', 'skuId': str(index), 'remainingStock': count}
+                    for index, count in enumerate(counts)]
+            return {**self.product, 'spuId': spu, 'stockThreshold': 10, 'isHot': hot,
+                    'minAvailableStock': available, 'lowActivityStockSkus': rows,
+                    'lowStockSkus': [{'skcId': '81', 'skuId': '1', 'availableStock': 0}] if available == 0 else []}
+
+        products = [product('1', 100, [5]), product('2', 300, [0, 0]), product('3', 200, [0, 5]),
+                    product('4', 0, [5]), product('5', 400, [5], hot=True),
+                    product('6', 200, [3]), product('7', 300, [2]), product('8', 400, [1])]
+        with patch('product_operations.state', return_value={'products': products}):
+            result = patrol.inventory_alerts(self.connect, '123')
+            self.assertEqual(result['soldOutActivityPendingCount'], 2)
+            items = result['items']
+            self.assertEqual([item['spuId'] for item in items], ['5', '3', '2', '4', '8', '7', '6', '1'])
+            self.assertEqual(items[3]['reasons'][0], '店铺可售库存不足 10 件（1 个规格）')
+            self.assertEqual(items[1]['stockSummary'], '活动库存已售罄（含 1 个规格剩 0 件，共 2 个规格不足 10 件）')
+            self.assertEqual(items[2]['stockSummary'], '活动库存已售罄（剩 0 件，共 2 个规格）')
+            self.assertEqual(items[4]['stockSummary'], '活动剩余库存不足 10 件（1 个规格）')
+            patrol.clear_alert({'mall_id': '123', 'kind': 'inventory', 'alert_key': items[2]['alertKey'],
+                                'spu_id': '2'}, self.connect)
+            self.assertEqual(patrol.inventory_alerts(self.connect, '123')['soldOutActivityPendingCount'], 1)
+
     def test_long_term_is_informational_and_prunes_old_clears_only_when_resolved(self):
         self.enable_long_term()
         self.product.update(needsPriceAdjustment=True, strategy={'presetMatched': True, 'eligibleForActivity': True})

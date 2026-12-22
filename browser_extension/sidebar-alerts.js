@@ -363,7 +363,7 @@ async function wbCollectSidebarAlerts(tab,identity) {
     }
     await wbEnqueue({method:'POST',path:'/api/client/shop-alerts',body:{mall_id:mall,source_mall_id:mall,
       store_name:identity.store_name||'',rows:result.rows}});
-    await wbFlush();
+    await wbFlush({focusPath:'/api/client/shop-alerts',focusMall:mall});
     await chrome.storage?.local?.set({'workbench.sidebar.status.v1':{mall_id:mall,checked_at:Date.now(),full_checked_at:passiveOnly?Number(prevSidebar.full_checked_at||0):Date.now(),error:'',probe:result.probe||{}}});
   } finally {wbSidebarCollecting=false;}
 }

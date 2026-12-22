@@ -83,12 +83,10 @@
 }
 .tracking-rules, .tracking-date-filter {
   min-width: 0;
-  border: 1px solid var(--moon-hairline);
-  border-inline-start: 2.5px solid var(--celadon);
-  border-radius: 6px;
-  background: var(--moon-paper-grain) var(--moon-porcelain);
+  border-block: 1px solid var(--moon-hairline);
+  background: transparent;
 }
-.tracking-rules { padding: 10px 14px; border-inline-start-color: var(--moon-gold); }
+.tracking-rules { padding: 10px 2px; }
 .tracking-rules summary { cursor: pointer; font-weight: 600; }
 .tracking-rules form { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); align-items: end; gap: 10px; margin-top: 12px; }
 .tracking-rules label, .tracking-filters label, .tracking-date-inputs label {

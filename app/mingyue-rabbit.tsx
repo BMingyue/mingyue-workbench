@@ -1,6 +1,6 @@
 'use client';
 
-import {batchSearchHint, batchSearchPlaceholder, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery} from './batch-search';
+import {batchSearchHint, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery} from './batch-search';
 import {Command} from 'cmdk';
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {MingyuePresetId} from './mingyue-theme-sync';
@@ -12,7 +12,7 @@ import {playMingyueSound} from './mingyue-sound';
 
 const toolDetails: Record<(typeof tools)[number]['id'], string> = {
   patrol: '处理健康、流量、库存补货、客服与订单预警',
-  'product-tracking': '查看每日出单价、爆品打标、新品冷启动到爆品与下跌全程监控',
+  'product-tracking': '查看今日单量占比、新品占比、每日出单价、爆品打标与生命周期',
   analysis: '查看店铺流量和经营趋势',
   'product-status': '查看商品在售、活动和加速器状态',
   'product-sync': '查看商品、活动与加速器采集状态并手动触发同步',
@@ -55,6 +55,8 @@ export function useMingyueDialog(open: boolean) {
 function statusText(summary: PatrolSummary | null, authPaused: boolean) {
   if (authPaused) return '账号掉线了';
   if (summary?.pendingTotal) return `待巡 ${summary.pendingTotal} 项`;
+  if (summary?.inventoryPending) return `库存待补 ${summary.inventoryPending} 件`;
+  if (summary?.strategyPending) return `策略待办 ${summary.strategyPending} 件`;
   if (summary?.needsReview) return '采集待核对';
   return summary ? '清平赏雪' : '等待巡店数据';
 }
@@ -67,7 +69,8 @@ export function RabbitStage({open, onOpen, moonlight, summary, authPaused}: {
   authPaused: boolean;
 }) {
   const [ripple, setRipple] = useState(0);
-  const mood = authPaused ? 'paused' : summary?.pendingTotal || !summary || summary.needsReview ? 'alert' : 'calm';
+  const hasWork = !summary || summary.pendingTotal || summary.inventoryPending || summary.strategyPending || summary.needsReview;
+  const mood = authPaused ? 'paused' : hasWork ? 'alert' : 'calm';
   return <div className="sidebar-ornament">
     <button type="button" className="sidebar-ornament-stage" aria-label="玉兔向导"
       aria-haspopup="dialog" aria-expanded={open} data-moonlight={moonlight} data-rabbit-mood={mood}
@@ -103,6 +106,12 @@ function GuideItem({id, label, detail, keywords, onSelect}: {
   </Command.Item>;
 }
 
+const guideScopes = [
+  ['all', '全部'], ['tool', '工具'], ['alert', '巡店明细'], ['shop', '店铺'],
+  ['control', '设置与采集'], ['theme', '主题与音效'],
+] as const;
+type GuideScope = (typeof guideScopes)[number][0];
+
 export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused, moonlight, density, version, soundEnabled,
   shopOptions, onShopSwitcher, onSettings, onLocate, onNavigate, onTheme, onDensity, onMoonlight, onSound, onCollect, onRefresh, onRestart}: {
   open: boolean;
@@ -131,13 +140,17 @@ export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused,
   const dialog = useMingyueDialog(open);
   const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
+  const [scope, setScope] = useState<GuideScope>('all');
   const parsedQuery = parseBatchSearchQuery(query);
+  const showGroup = (group: GuideScope) => scope === 'all' || scope === group;
+  const limitResults = scope === 'all' && !query.trim();
   const [feedback, setFeedback] = useState('');
   const feedbackTimer = useRef<number>(undefined);
   const commandRun = useRef(0);
 
   useLayoutEffect(() => {
     if (open) searchInput.current?.focus({preventScroll: true});
+    else setScope('all');
   }, [open]);
 
   useEffect(() => {
@@ -194,10 +207,22 @@ export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused,
         <Command label="玉兔向导快捷搜索" loop vimBindings={false}
           filter={(_id, search, keywords) => Number(matchesBatchSearch(search === query ? parsedQuery : search, keywords || []))}>
           <Command.Input ref={searchInput} value={query} onValueChange={setQuery} aria-label="搜索 SPU、工具与设置"
-            placeholder={batchSearchPlaceholder}  onPaste={event => handleBatchSearchPaste(event, query, setQuery)}/>{batchSearchHint(parsedQuery) && <small className="panelnote" role="status">{batchSearchHint(parsedQuery)}</small>}
+            placeholder="搜索工具、店铺、商品标题，或粘贴一批 SPU / SKC / SKU" onPaste={event => handleBatchSearchPaste(event, query, setQuery)}/>{batchSearchHint(parsedQuery) && <small className="panelnote" role="status">{batchSearchHint(parsedQuery)}</small>}
+          <div className="guide-scopes" role="group" aria-label="搜索范围"
+            onKeyDown={event => {
+              // Let the button receive Enter without also invoking the selected command.
+              if (event.key === 'Enter') event.stopPropagation();
+            }}>
+            {guideScopes.map(([id, title]) => (
+              <button key={id} type="button" aria-pressed={scope === id} onClick={() => {
+                setScope(id);
+                searchInput.current?.focus({preventScroll: true});
+              }}>{title}</button>
+            ))}
+          </div>
           <Command.List label="向导条目">
             <Command.Empty>没有找到匹配的 SPU、待办或工具。</Command.Empty>
-            <Command.Group heading="常用设置与采集">
+            {showGroup('control') && <Command.Group heading="常用设置与采集">
               <GuideItem id="open-collector-settings" label="采集与通知设置" detail="静默自动采集 · 桌面推送 · 数据源明细" onSelect={() => select(onSettings)} />
               <GuideItem id="change-workbench-mode" label={professional ? '切回普通模式' : '切换到专业模式'}
                 detail={professional ? '当前为专业模式 · 收起页面采集与运维明细' : '当前为普通模式 · 展开页面采集与运维明细'}
@@ -205,24 +230,24 @@ export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused,
               <GuideItem id="collect-now" label="立即一键静默采集"
                 detail={authPaused ? '账号已掉线，请先重新登录商家后台' : '后台全量同步商品、活动、加速器与流量'}
                 onSelect={() => run(onCollect, '正在准备静默采集…')} />
-              <GuideItem id="refresh-patrol" label="刷新数据与巡店预警" detail="重读全站数据与当前店铺预警"
+              <GuideItem id="refresh-patrol" label="刷新数据与巡店预警" keywords={['刷新预警', '刷新巡店']} detail="重读全站数据与当前店铺预警"
                 onSelect={() => run(onRefresh, '正在重读本地巡店数据…')} />
               <GuideItem id="restart-workbench" label="重启工作台" detail="确认后重启本机服务" onSelect={() => select(onRestart)} />
-            </Command.Group>
-            <Command.Group heading="本机店铺">
+            </Command.Group>}
+            {showGroup('shop') && <Command.Group heading="本机店铺">
               <GuideItem id="shop-switcher" label="切换本机店铺" onSelect={() => select(onShopSwitcher)} />
-              {(query.trim() ? shopOptions : shopOptions.slice(0, 4)).map(({id, label, detail, select: selectShop}) => <GuideItem key={id} id={id} label={label}
+              {(limitResults ? shopOptions.slice(0, 4) : shopOptions).map(({id, label, detail, select: selectShop}) => <GuideItem key={id} id={id} label={label}
                 detail={detail} onSelect={() => select(selectShop)} />)}
-            </Command.Group>
-            {!!summary?.entries.length && <Command.Group heading="当前店铺待办与 SPU 快搜">
-              {(query.trim() ? summary.entries : summary.entries.slice(0, 4)).map(entry => <GuideItem key={`${entry.detail}:${entry.key}`} id={`${entry.detail}:${entry.key}`}
+            </Command.Group>}
+            {showGroup('alert') && !!summary?.entries.length && <Command.Group heading="当前店铺待办与 SPU 快搜">
+              {(limitResults ? summary.entries.slice(0, 4) : summary.entries).map(entry => <GuideItem key={`${entry.detail}:${entry.key}`} id={`${entry.detail}:${entry.key}`}
                 label={entry.label} detail={entry.description} keywords={entry.keywords} onSelect={() => select(() => onLocate(entry))} />)}
             </Command.Group>}
-            <Command.Group heading="功能板块直达">
+            {showGroup('tool') && <Command.Group heading="功能板块直达">
               {tools.map(tool => <GuideItem key={tool.id} id={'tool:' + tool.id} label={tool.title}
                 detail={toolDetails[tool.id]} onSelect={() => select(() => onNavigate(tool.id))} />)}
-            </Command.Group>
-            <Command.Group heading="护眼主题与雪景氛围">
+            </Command.Group>}
+            {showGroup('theme') && <Command.Group heading="护眼主题与雪景氛围">
               {themes.map(([preset, label]) => <GuideItem key={preset} id={preset} label={label} keywords={['护眼', '主题']}
                 onSelect={() => select(() => onTheme(preset, label))} />)}
               {densities.map(([value, label]) => <GuideItem key={value} id={value} label={label} keywords={['雪量', '飘雪']}
@@ -234,7 +259,7 @@ export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused,
               <GuideItem id="scenery-sound" label={soundEnabled ? '东方微音效（已开启）' : '东方微音效（已关闭）'}
                 detail="默认关闭 · 水滴、梅风与青瓷轻声" keywords={['音效', '声音', '静音', '微音效', '彩蛋']}
                 onSelect={() => select(() => onSound(!soundEnabled))} />
-            </Command.Group>
+            </Command.Group>}
           </Command.List>
         </Command>
         <div className="rabbit-guide-keys">↑↓ 选择 · Enter 执行 · Esc 收起</div>

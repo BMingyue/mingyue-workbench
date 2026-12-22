@@ -227,10 +227,12 @@ async function wbProductStatusTick(sourceTab, force=false, expectedMall="", onPr
             category_taxonomies:Array.isArray(result.categoryTaxonomies) ? result.categoryTaxonomies : []} : {
             enrollment_scope:result.enrollmentScope || "all",session_status_filter:result.sessionStatusFilter ?? null,
             enrollment_count:result.enrollmentCount})};
-        await wbEnqueue({method:"POST",path:dataset === "products" ? "/api/client/products/upload" : "/api/client/products/activities/upload",
+        const uploadPath=dataset === "products" ? "/api/client/products/upload" : "/api/client/products/activities/upload";
+        await wbEnqueue({method:"POST",path:uploadPath,
           body:{mall_id:mall,source_mall_id:mall,store_name:identity.store_name || "",rows:result.rows || [],crawl_result:meta}});
-        const sync = await wbFlush();
-        if (sync.pending) throw Error("结果已保存在扩展，待补传 "+sync.pending+" 批："+(sync.last_error||"本地服务暂未接收"));
+        const sync = await wbFlush({focusPath:uploadPath,focusMall:mall});
+        const waiting = sync.focusPending ?? sync.pending;
+        if (waiting) throw Error("结果已保存在扩展，待补传 "+waiting+" 批："+(sync.focusError||"本地服务暂未接收"));
         const coverage = dataset === "products" ? result.categoryCoverage : null;
         const categorySummary = dataset !== "products" ? "" : coverage && Number.isInteger(coverage.classifiedSkus) && Number.isInteger(coverage.skuCount) ?
           `；平台类目 ${coverage.classifiedSkus}/${coverage.skuCount} 个 SKU${coverage.classifiedSkus < coverage.skuCount ? "（类目待补采）" : ""}` : "；平台类目覆盖待核实";
@@ -500,8 +502,9 @@ async function wbAcceleratorStatusTick(sourceTab, force=false, expectedMall="", 
           flow_metric_diagnostics:wbFlowMetricDiagnostics(pending),
           source_url:"https://agentseller-us.temu.com/main/flux-analysis"}
       }});
-      const sync=await wbFlush();
-      if(sync.pending)throw Error("加速器状态已保存在扩展，待补传 "+sync.pending+" 批");
+      const sync=await wbFlush({focusPath:"/api/client/products/accelerators/upload",focusMall:mall});
+      const waiting=sync.focusPending??sync.pending;
+      if(waiting)throw Error("加速器状态已保存在扩展，待补传 "+waiting+" 批");
       pending=[];
       pendingRows=0;
       }

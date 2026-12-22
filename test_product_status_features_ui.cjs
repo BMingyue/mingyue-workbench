@@ -225,6 +225,7 @@ async function openPage(t, {rejectFirstExport = false, statusFixtures = {}, auto
   await page.locator('.connection.connected').waitFor();
   await page.getByRole('navigation', {name: '工作板块', exact: true}).getByRole('button', {name: '维护', exact: true}).click();
   await page.getByRole('navigation', {name: '板块工具', exact: true}).getByRole('button', {name: '商品状态', exact: true}).click();
+  await page.getByRole('button', {name:'展开进阶筛选'}).click();
   await page.getByRole('group', {name: '加站时间筛选', exact: true}).waitFor();
   return {page, errors, writes, presetReads};
 }
@@ -427,6 +428,32 @@ test('trash categories preserve filtered selection and page copying, and new pro
   const newShopAll = filters.getByRole('button', {name: '全部（1）', exact: true});
   assert.equal(await newShopAll.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(await rows.evaluateAll(elements => elements.map(row => row.dataset.spuId)), ['90001']);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(writes, []);
+});
+
+test('compact product filters preserve results, show applied groups and remember layout only', async t => {
+  const rows = products.map((item, index) => ({...item, orders7d:index}));
+  const {page, errors, writes} = await openPage(t, {statusFixtures:{[mall]:{products:rows}}});
+  const minimum = page.getByLabel('最低订单量');
+  const collapse = page.getByRole('button', {name:'收起进阶筛选'});
+  const countRows = () => page.locator('.product-status-list tr[data-spu-id]').count();
+  await minimum.fill('2');
+  await collapse.click();
+  assert.equal(await minimum.isVisible(), false);
+  assert.equal(await countRows(), rows.length - 2);
+  await page.getByRole('button', {name:'清除订单量条件'}).click();
+  assert.equal(await countRows(), rows.length);
+  await page.getByRole('button', {name:'展开进阶筛选'}).click();
+  await minimum.fill('3');
+  await page.getByLabel('最高订单量').fill('1');
+  assert(await collapse.isDisabled());
+  await page.getByLabel('最高订单量').fill('');
+  await collapse.click();
+  await page.getByRole('button', {name:'巡店',exact:true}).click();
+  await page.getByRole('button', {name:'维护',exact:true}).click();
+  await page.getByRole('button', {name:'展开进阶筛选'}).click();
+  assert.equal(await minimum.inputValue(), '');
   assert.deepEqual(errors, []);
   assert.deepEqual(writes, []);
 });

@@ -661,6 +661,146 @@ class ProductOperationsTests(unittest.TestCase):
         self.assertEqual(trash["100004"], ["200004"])
         self.assertEqual(self.state("999")["products"][0]["skcIds"], ["299001"])
 
+    def test_stock_parser_preserves_zero_and_rejects_ambiguous_values(self):
+        for value, expected in [(0, 0), ("00000000", 0), ("05", 5), (10_000_000, 10_000_000),
+                                ("10000000", 10_000_000)]:
+            with self.subTest(value=value):
+                self.assertEqual(product_operations._parse_stock_count(value), expected)
+        for value in [None, False, True, 0.0, -1, 10_000_001, "10000001", "000000000", "", "０",
+                      " 0", "0\n", "-0", "+0", "0.0", []]:
+            with self.subTest(value=value):
+                self.assertIsNone(product_operations._parse_stock_count(value))
+                self.assertEqual(product_operations.activity_state(self.activity(remainingStock=value)), "active")
+
+    def test_sold_out_priority_including_exit_review_and_future_sessions(self):
+        now = datetime.fromisoformat(self.captured)
+        past = (now - timedelta(days=1)).isoformat()
+        future = (now + timedelta(days=1)).isoformat()
+        for patch, expected in [
+            ({"sessionEndTime": past, "cancelReviewStatus": 3}, "cancelled"),
+            ({"sessionEndTime": past, "cancelReviewStatus": 1}, "ended"),
+            ({"sessionStartTime": future}, "scheduled"),
+            ({"sessionStatus": "1"}, "scheduled"),
+            ({"statusKey": "scheduled"}, "scheduled"),
+            ({"sessionStartTime": future, "cancelReviewStatus": 1}, "exit_review"),
+            ({"statusKey": "exit_review", "remainingStock": None}, "exit_review"),
+            ({"cancelReviewStatus": 1, "remainingStock": 4}, "exit_review"),
+            ({"cancelReviewStatus": 1}, "sold_out"),
+            ({"statusKey": "exit_review", "sessionStatus": None}, "sold_out"),
+            ({"statusKey": "unknown", "sessionStatus": "2"}, "sold_out"),
+            ({"sessionStatus": None}, "sold_out"),
+            ({"statusKey": "unknown", "sessionStatus": None}, "unknown"),
+        ]:
+            with self.subTest(patch=patch):
+                row = self.activity(remainingStock="0") | patch
+                self.assertEqual(product_operations.activity_state(row, now), expected)
+
+    def test_consumption_required_and_lowest_eligible_campaign_wins(self):
+        sku = {"skcId": "1", "skuId": "2", "skuCode": "", "specification": "",
+               "availableStock": 7, "stockSource": "test", "activeRemainingStock": 2}
+        def campaign(initial, remaining, status="active", **extra):
+            return {"status": status, "remainingStock": remaining, "activityStock": initial, **extra}
+
+        for initial, remaining, limit, expected in (
+                (5, 5, 10, False), (5, 4, 10, True), (5, 4, 3, False), (5, 3, 3, False),
+                (5, 2, 3, True), (5, 0, 3, True), (5, 0, 1, True), (0, 0, 1, True),
+                (5, 6, 10, False), (None, 4, 10, True), (5, None, 10, False)):
+            with self.subTest(initial=initial, remaining=remaining, limit=limit):
+                row = dict(sku, activities=[campaign(initial, remaining)])
+                summary = product_operations._stock_summary([row], 10, limit)
+                self.assertTrue(summary["hasLowStock"])
+                self.assertEqual(summary["hasLowActivityStock"], expected)
+                self.assertEqual(summary["activityStockThreshold"], limit)
+
+        self.assertTrue(product_operations._stock_summary([sku], 10)["hasLowActivityStock"])
+        self.assertFalse(product_operations._stock_summary([dict(sku, activities=[])], 10)["hasLowActivityStock"])
+        sku["activities"] = [campaign(2, 2), campaign(4, 0, "scheduled"), campaign(5, 0, "ended"),
+                             campaign(None, 4), campaign(15, 4), campaign("5", "4", activityTypeName="清仓")]
+        entry, = product_operations._stock_summary([sku], 10)["lowActivityStockSkus"]
+        self.assertEqual((entry["remainingStock"], entry["activityStock"], entry["activityName"]), (4, 5, "清仓"))
+
+    def test_sold_out_retains_zero_for_inventory_and_tracking(self):
+        product_tracking.save_settings({"mall_id": "123", "activity_low_stock_threshold": 1}, self.connect)
+        self.upload([self.product(availableStock=200)])
+        self.upload([self.activity(remainingStock=0, activityStock=5)], kind="activities",
+                    meta={"enrollment_scope": "current", "session_status_filter": 10})
+        self.upload([self.boost()], kind="accelerators", complete=False)
+        row = self.state()["products"][0]
+        self.assertEqual(row["activityStatus"], "none")
+        self.assertEqual(row["activityStatusLabel"], "活动库存已售罄（无生效活动）")
+        self.assertFalse(row["hasLiveActivity"])
+        self.assertTrue(row["activitySoldOut"])
+        self.assertFalse(row["activityOnlyScheduled"])
+        self.assertFalse(row["strategy"]["dualBoostHealthy"])
+        self.assertEqual(row["activityNames"], [])
+        self.assertEqual(row["soldOutActivityNames"], ["黑五"])
+        self.assertEqual(row["skus"][0]["activities"][0]["statusLabel"], "活动库存已售罄")
+        self.assertEqual(row["skus"][0]["activeRemainingStock"], 0)
+        self.assertTrue(row["hasLowActivityStock"])
+        self.assertEqual(row["lowActivityStockSkus"][0]["remainingStock"], 0)
+        detail = product_tracking.product_detail(self.connect, "123", "100001")["product"]
+        self.assertEqual(detail["activityStockThreshold"], 1)
+        self.assertEqual(detail["skus"][0]["activeRemainingStock"], 0)
+        self.assertEqual(detail["lowActivityStockSkus"][0]["remainingStock"], 0)
+
+    def test_scheduled_without_live_activity_never_qualifies_for_dual_boost(self):
+        self.price_preset("T恤", {"全部规格": {"floor": "18", "activity_price": "30"}}, category="T恤")
+        self.upload([self.product(title="T恤", declaredPrice=21)])
+        self.upload([self.boost()], kind="accelerators", complete=False)
+        future = self.activity(enrollId="400002", activityName="下一场", sessionStatus=1,
+                               activityPrice=20, remainingStock=0)
+        captured = datetime.fromisoformat(self.captured)
+        ended = self.activity(enrollId="400003", sessionEndTime=(captured - timedelta(days=1)).isoformat(),
+                              remainingStock=0)
+        for sold_out in (False, True):
+            with self.subTest(sold_out=sold_out):
+                rows = [ended, future]
+                if sold_out:
+                    rows.append(self.activity(remainingStock="0"))
+                self.upload(rows, kind="activities")
+                row = self.state()["products"][0]
+                self.assertEqual(row["activityStatus"], "enrolled")
+                self.assertEqual(row["activityNames"], ["下一场"])
+                self.assertEqual(row["activitySoldOut"], sold_out)
+                self.assertTrue(row["activityOnlyScheduled"])
+                self.assertFalse(row["hasLiveActivity"])
+                self.assertEqual(row["strategy"]["minActivityPrice"], 20)
+                self.assertFalse(row["strategy"]["dualBoostHealthy"])
+                self.assertEqual(row["activityStatusLabel"], "当期活动已售罄（仅待生效）" if sold_out else "已报名（待生效）")
+                stale = product_operations.state(self.connect, "123", captured + timedelta(hours=13))["products"][0]
+                self.assertEqual(stale["activityStatusLabel"], "当期活动已售罄（快照较旧）" if sold_out else "已报名（快照较旧）")
+
+    def test_another_live_activity_prevents_false_sold_out_and_excludes_sold_out_price(self):
+        patrol_health.init(self.db)
+        self.price_preset("T恤", {"全部规格": {"floor": "18", "activity_price": "30"}}, category="T恤")
+        self.upload([self.product(title="T恤", declaredPrice=21)])
+        self.upload([self.boost()], kind="accelerators", complete=False)
+        self.upload([self.activity(remainingStock=0, activityPrice=1),
+                     self.activity(enrollId="400002", activityName="清仓", remainingStock=4, activityPrice=20)],
+                    kind="activities")
+        row = self.state()["products"][0]
+        self.assertEqual(row["activityNames"], ["清仓"])
+        self.assertEqual(row["soldOutActivityNames"], ["黑五"])
+        self.assertTrue(row["hasLiveActivity"])
+        self.assertFalse(row["activitySoldOut"])
+        self.assertTrue(row["strategy"]["dualBoostHealthy"])
+        self.assertEqual(row["skus"][0]["activeRemainingStock"], 0)
+        self.assertEqual(patrol_health.health_anomalies(self.connect, "123"), [])
+
+    def test_sold_out_does_not_prove_absence_with_incomplete_stale_or_unknown_evidence(self):
+        self.upload([self.product()])
+        sold = self.activity(remainingStock=0)
+        self.upload([sold], kind="activities", meta={"enrollment_scope": "active_only"})
+        row = self.state()["products"][0]
+        self.assertEqual((row["activityStatus"], row["activityStatusLabel"]), ("unknown", "活动记录未确认全量"))
+        self.upload([sold, self.activity(enrollId="400002", sessionStatus=None, statusKey="unknown")],
+                    kind="activities")
+        row = self.state()["products"][0]
+        self.assertEqual((row["activityStatus"], row["activityStatusLabel"]), ("unknown", "活动库存已售罄（待确认）"))
+        later = datetime.fromisoformat(self.captured) + timedelta(hours=13)
+        stale = product_operations.state(self.connect, "123", later)["products"][0]
+        self.assertEqual((stale["activityStatus"], stale["activityStatusLabel"]), ("unknown", "活动记录待更新"))
+
     def test_activity_join_requires_exact_spu_skc_sku_and_store(self):
         self.upload([self.product()])
         self.upload([self.activity()], kind="activities", mall="999")

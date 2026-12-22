@@ -4,12 +4,15 @@ import {useEffect, useMemo, useRef, useState, type CSSProperties} from 'react';
 import {sanitizeImageUrl} from './product-image-preview';
 import ProductTrackingDetail from './product-tracking-detail';
 import type {TrackingOverview, TrackingProduct} from './product-tracking-types';
-import {readDashboard} from './use-collector-poll';
+import {DashboardHttpError, readDashboard} from './use-collector-poll';
 import './patrol-hot-sanctuary.css';
 
 type BeastTier = 'dragon' | 'phoenix' | 'crane';
 type BeastTrend = 'surging' | 'declining' | 'steady';
 type BeastFilter = 'all' | 'noble' | 'surging' | 'declining';
+type SanctuaryProduct = Pick<TrackingProduct, 'spuId' | 'title' | 'images' | 'saleStatus'
+  | 'isHot' | 'yesterdayOrders' | 'orders7d' | 'peakDayOrders' | 'decline'>;
+type SanctuaryOverview = Pick<TrackingOverview, 'success' | 'mallId'> & {products: SanctuaryProduct[]};
 type Props = {mall: string; active: boolean; onGoToTrackingList?: (spu: string) => void};
 const asset = (name: string) => '/assets/mingyue/sanctuary/' + name + '.webp';
 const rank = {dragon: 3, phoenix: 2, crane: 1};
@@ -22,7 +25,7 @@ const filters: [BeastFilter, string][] = [
   ['all', '全部'], ['noble', '龙凤'], ['surging', '增量起势'], ['declining', '掉量告警'],
 ];
 
-function trendOf(product: TrackingProduct, tier: BeastTier): BeastTrend {
+function trendOf(product: SanctuaryProduct, tier: BeastTier): BeastTrend {
   const {yesterdayOrders, peakDayOrders, decline} = product;
   const baseline = decline?.baselineAvg ?? 0;
   const drop = decline?.complete ? decline.dropPct : null;
@@ -41,7 +44,7 @@ function thumbnail(source?: string) {
 }
 
 // Keep only the fields used by the seats, never the full store timeline or SKU arrays.
-function collectBeasts(products: TrackingProduct[]) {
+function collectBeasts(products: SanctuaryProduct[]) {
   const seats = [];
   for (const product of products) {
     if (!product?.spuId || product.saleStatus === 'delisted' || product.saleStatus === 'passive_delisted') continue;
@@ -72,7 +75,21 @@ function useBeasts(mall: string, active: boolean) {
     let revision = '';
     let request: AbortController | undefined;
     let timer: number;
-    const path = '/api/tracking/overview?mall_id=' + encodeURIComponent(mall);
+    const fullPath = '/api/tracking/overview?mall_id=' + encodeURIComponent(mall);
+    let path = fullPath + '&view=sanctuary';
+
+    async function readOverview(signal: AbortSignal) {
+      try {
+        return await readDashboard<SanctuaryOverview>(path, revision, signal);
+      } catch (error) {
+        // Legacy servers may ignore the extra parameter or reject the view.
+        if (signal.aborted || path === fullPath || !(error instanceof DashboardHttpError)
+            || ![400, 404, 405, 422].includes(error.status)) throw error;
+        path = fullPath;
+        revision = '';
+        return readDashboard<SanctuaryOverview>(path, revision, signal);
+      }
+    }
 
     function stop() {
       window.clearTimeout(timer);
@@ -86,7 +103,7 @@ function useBeasts(mall: string, active: boolean) {
       request = controller;
       const timeout = window.setTimeout(() => controller.abort(), 20_000);
       try {
-        const response = await readDashboard<TrackingOverview>(path, revision, controller.signal);
+        const response = await readOverview(controller.signal);
         if (controller !== request) return;
         const data = response.data;
         if (!data && revision && response.revision === revision) return;
@@ -97,8 +114,9 @@ function useBeasts(mall: string, active: boolean) {
         }
         revision = response.revision;
         setSeats(collectBeasts(data.products));
-      } catch {
+      } catch (error) {
         if (controller !== request) return;
+        if (controller.signal.aborted || (error instanceof DashboardHttpError && error.status === 503)) return;
         revision = '';
         setSeats([]);
       } finally {

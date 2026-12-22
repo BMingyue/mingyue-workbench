@@ -1,10 +1,11 @@
 'use client';
-import {readDashboard} from './use-collector-poll';
+import {Fold} from './task-controls';
+import {DashboardHttpError, readDashboard} from './use-collector-poll';
 import {OrderDeadlines, useDeadlines, type DeadlineSnapshot} from './order-deadlines';
 import PatrolHotSanctuary from './patrol-hot-sanctuary';
 import {FULL_COLLECTION_TITLE, requestFullCollection, wakeCollector} from './collector-progress';
 import {type ReactNode,type Ref,useCallback,useEffect,useImperativeHandle,useRef,useState} from 'react';
-import {Bell,BellOff,BellRing,Volume2,VolumeX} from 'lucide-react';
+import {Bell, BellOff, BellRing, ChevronRight, Pause, Play, RefreshCw, Volume2, VolumeX} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {useWorkbenchMode} from './workbench-mode';
 import {useMingyueDialog} from './mingyue-rabbit';
@@ -16,6 +17,47 @@ import {openProductImagePreview, ProductTitlePreview, sanitizeImageList} from '.
 import {useTrafficAcceleratorEntry} from './traffic-accelerator-bridge';
 import {playMingyueSound} from './mingyue-sound';
 import workbenchRelease from '../workbench-release.json';
+function PatrolTicker({message, children}: {message: string; children: ReactNode}) {
+  const [paused, setPaused] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  const first = useRef<HTMLSpanElement>(null);
+  const [copies, setCopies] = useState(2);
+
+  useEffect(() => {
+    const frame = viewport.current;
+    const item = first.current;
+    if (!frame || !item) return;
+    const measure = () => {
+      const width = item.getBoundingClientRect().width;
+      if (!width) return;
+      frame.style.setProperty('--ticker-duration', (width / 43) + 's');
+      setCopies(Math.ceil(frame.clientWidth / width) + 1);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    observer.observe(item);
+    measure();
+    return () => observer.disconnect();
+  }, []);
+
+  const action = paused ? '继续滚动预警' : '暂停滚动并展开预警';
+  return <div className="patrol-inline-notice" role="alertdialog" aria-label="巡店预警未处理完"
+    data-paused={paused}>
+    <strong className="ticker-label"><BellRing size={16} aria-hidden="true"/>巡店预警</strong>
+    <div className="ticker-window" ref={viewport}>
+      {Array.from({length: copies}, (_, index) =>
+        <span key={index} ref={index === 0 ? first : undefined} aria-hidden={index !== 0}>{message}</span>)}
+    </div>
+    <div className="ticker-actions">
+      <button className="ticker-pause" type="button" title={action} aria-label={action}
+        onClick={() => setPaused(value => !value)}>
+        {paused ? <Play size={15}/> : <Pause size={15}/>}
+      </button>
+      {children}
+    </div>
+  </div>;
+}
+
 const STALE_MINUTES = 12 * 60;
 const NOTICE_SNOOZE_MS = 2 * 60 * 60 * 1000;
 const COLLECTOR_LOGIN_REQUIRED = 'Temu 账号已掉线，请先重新登录商家后台。';
@@ -23,7 +65,15 @@ type PatrolDetail = 'shop' | 'health' | 'traffic' | 'inventory';
 export type PatrolGuideEntry = {
   detail: PatrolDetail; key: string; label: string; description: string; keywords: string[];
 };
-export type PatrolSummary = {mallId: string; pendingTotal: number; shopPending: number; inventoryPending: number; needsReview: boolean; entries: PatrolGuideEntry[]};
+export type PatrolSummary = {
+  mallId: string;
+  pendingTotal: number;
+  shopPending: number;
+  inventoryPending: number;
+  strategyPending: number;
+  needsReview: boolean;
+  entries: PatrolGuideEntry[];
+};
 export type PatrolGuideActions = {collect: () => Promise<string>; refresh: () => Promise<string>};
 const CORE_SOURCES = [
   ['products', '商品'],
@@ -47,6 +97,7 @@ type Alert = {
   isHot?: boolean; priority?: 'hot' | 'normal'; hotAlertSummary?: string;
   imageUrl?: string; images?: string[]; activityNames?: string[];
   activityStatus?: string; activityStatusLabel?: string;
+  activitySoldOut?: boolean; soldOutActivityNames?: string[];
   acceleratorStatus?: string; acceleratorResolved?: string; acceleratorStatusLabel?: string;
   acceleratorFromStale?: boolean; trafficAttentionFromStale?: boolean; saleStatusLabel?: string;
   categories?: StrategyCategory[]; strategySummary?: string;
@@ -65,18 +116,21 @@ type LongTermMonitoring = {
 type InventorySku = {skuId: string; skcId: string; skuCode?: string; specification?: string};
 type InventoryAlert = Alert & {
   kind: 'inventory'; stockTypes: ('warehouse' | 'activity')[]; isHot: boolean;
-  stockThreshold: number; stockSummary: string; trackingStageLabel?: string;
+  stockThreshold?: number; activityStockThreshold?: number; stockSummary: string; trackingStageLabel?: string;
   minAvailableStock: number | null; minActivityRemainingStock: number | null;
   lowStockSkus: (InventorySku & {availableStock: number; stockSource?: string})[];
   lowActivityStockSkus: (InventorySku & {remainingStock: number; activityStock?: number; activityName?: string})[];
 };
 type InventoryMonitoring = {
+  stockThreshold?: number; activityStockThreshold?: number;
   items: InventoryAlert[]; unclearedCount: number; warehousePendingCount: number; gap?: string;
   activityPendingCount?: number; hotPendingCount?: number; hotActivityPendingCount?: number;
+  soldOutActivityPendingCount?: number;
   stockCoverage: {observedSkus: number; missingSkus: number; totalSkus: number};
 };
 
 function matchesInventoryType(item: InventoryAlert, type: string) {
+  if (type === 'activity_zero') return item.minActivityRemainingStock === 0;
   if (type === 'warehouse' || type === 'activity') return item.stockTypes.includes(type);
   return type !== 'hot' || item.isHot;
 }
@@ -87,7 +141,11 @@ function inventorySkuLines(item: InventoryAlert) {
   }
   return [
     ...item.lowStockSkus.map(sku => `${identity(sku)} · ${sku.availableStock === 0 ? '店铺已售罄 0' : '店铺剩 ' + sku.availableStock} 件`),
-    ...item.lowActivityStockSkus.map(sku => [identity(sku), sku.activityName, `活动剩 ${sku.remainingStock} 件`].filter(Boolean).join(' · ')),
+    ...item.lowActivityStockSkus.map(sku => {
+      const remaining = sku.remainingStock === 0 ? '活动已售罄 0' : '活动剩 ' + sku.remainingStock;
+      const initial = sku.activityStock == null ? '' : ' / 提报 ' + sku.activityStock;
+      return [identity(sku), sku.activityName, remaining + initial + ' 件'].filter(Boolean).join(' · ');
+    }),
   ];
 }
 
@@ -354,6 +412,7 @@ export default function Patrol({
   const [notifyBusy, setNotifyBusy] = useState(false);
   const [notifyNotice, setNotifyNotice] = useState('');
   const [error, setError] = useState('');
+  const [refreshHint, setRefreshHint] = useState('');
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [handled, setHandled] = useState('');
@@ -362,6 +421,7 @@ export default function Patrol({
   const [healthReason, setHealthReason] = useState('');
   const [strategyCategory, setStrategyCategory] = useState('');
   const [inventoryType, setInventoryType] = useState('');
+  const [thresholdNotice, setThresholdNotice] = useState('');
   const [status, setStatus] = useState('');
   const [dismissal, setDismissal] = useState<{key: string; at: number} | null>(null);
   const [collectionBusy, setCollectionBusy] = useState(false);
@@ -373,6 +433,7 @@ export default function Patrol({
   const trafficList = useRef<HTMLElement>(null);
   const shopList = useRef<HTMLElement>(null);
   const inventoryList = useRef<HTMLElement>(null);
+  const strategyList = useRef<HTMLElement>(null);
   const shopQuietToggle = useRef<HTMLButtonElement>(null);
   const noticeDialog = useRef<HTMLDialogElement>(null);
   const settingsDialog = useMingyueDialog(settingsOpen);
@@ -420,8 +481,10 @@ export default function Patrol({
         request.signal,
       );
       if (scope.current !== preferredMall || request.signal.aborted) return '店铺已切换，请重新刷新。';
-      dashboardRevision.current = result.revision;
       const value = result.data;
+      if (value && value.mallId !== preferredMall) throw Error('巡店数据与当前店铺不一致，请重新刷新。');
+      dashboardRevision.current = result.revision;
+      setRefreshHint('');
       if (!value) {
         setError('');
         void loadNotify(signal);
@@ -456,7 +519,7 @@ export default function Patrol({
           + ' 健康预警待处理 ' + (value.health?.unclearedCount ?? 0) + ' 条，流量待关注待处理 '
           + (value.trafficAttention?.unclearedCount ?? value.trafficAttention?.items.filter((item) => !item.cleared).length ?? 0) + ' 条'
           + '；客服与订单提醒 ' + (value.shopAttention?.unclearedCount ?? 0) + ' 项'
-          + (value.inventoryMonitoring ? '；店铺库存待补货 ' + value.inventoryMonitoring.warehousePendingCount + ' 件商品' : '')
+          + (value.inventoryMonitoring ? '；库存待补货 ' + value.inventoryMonitoring.unclearedCount + ' 件商品' : '')
           + (staleBoost ? '；其中 ' + staleBoost + ' 条仍用较旧加速器快照（需在商品状态页点「更新加速器状态」）' : '')
           + ' · ' + stamp(value.generatedAt)
         );
@@ -465,13 +528,21 @@ export default function Patrol({
         lastFingerprint.current = fingerprint;
       }
     } catch (reason: unknown) {
-      if (timedOut && activeRead.current === request) {
-        const message = '巡店数据读取超时，请稍后刷新。';
+      if (scope.current !== preferredMall || activeRead.current !== request) return '刷新已取消。';
+      if (timedOut || (reason instanceof DashboardHttpError && reason.status === 503)) {
+        const cause = timedOut ? '巡店数据读取超时' : '本地服务繁忙';
+        if (lastFingerprint.current) {
+          const hint = cause + '，暂时显示本店上次的巡店数据，稍后自动重试。';
+          setRefreshHint(hint);
+          setError('');
+          return hint;
+        }
+        const message = cause + '，稍后自动重试。';
         setError(message);
-        if (manual) setStatus(message);
         return message;
       }
-      if (scope.current === preferredMall && reason instanceof Error && reason.name !== 'AbortError') {
+      if (reason instanceof Error && reason.name !== 'AbortError') {
+        setRefreshHint('');
         setError(reason.message);
         if (manual) setStatus('刷新失败：' + reason.message);
       }
@@ -490,6 +561,10 @@ export default function Patrol({
 
   useEffect(() => {
     scope.current = preferredMall;
+    setData(null);
+    setNotifyState(null);
+    setError('');
+    setRefreshHint('');
     setStatus('');
     setNotifyNotice('');
     setHealthReason('');
@@ -498,6 +573,7 @@ export default function Patrol({
     setStrategyCategory('');
     setStrategyProductCategory(allCategories);
     setInventoryType('');
+    setThresholdNotice('');
     setInventoryCategory(allCategories);
     lastFingerprint.current = '';
     dashboardRevision.current = '';
@@ -660,12 +736,46 @@ export default function Patrol({
   const strategyBatch = useBatchSelection(filteredStrategy, JSON.stringify([preferredMall, 'strategy', strategyCategory, activeStrategyProductCategory]), item => item.alertKey);
   const inventoryItems = (inventory?.items || []).filter(item => !item.cleared).sort((first, second) =>
     Number(second.isHot) - Number(first.isHot));
-  const threshold = inventory?.items?.[0]?.stockThreshold;
-  const stockLimit = threshold == null ? '低于本店阈值' : '< ' + threshold;
+  // Count products once even when both the warehouse and a campaign need stock.
+  const soldOutCount = inventoryItems.filter(item => matchesInventoryType(item, 'activity_zero')).length;
+  const inventoryBreakdown = hotActivityPending
+    ? `店铺库存待补 ${warehousePending} · 爆品活动库存不足 ${hotActivityPending} 件`
+    : inventory?.gap ? '可售库存待同步'
+    : inventoryItems.length ? `店铺 ${warehousePending} · 活动 ${inventoryItems.filter(item => matchesInventoryType(item, 'activity')).length}`
+    : '';
+  const threshold = inventory?.stockThreshold ?? inventory?.items[0]?.stockThreshold ?? 10;
+  const activityThreshold = inventory?.activityStockThreshold ?? inventory?.items[0]?.activityStockThreshold ?? threshold;
   const inventoryByType = inventoryItems.filter(item => matchesInventoryType(item, inventoryType));
   const {options:inventoryCategoryOptions, active:activeInventoryCategory, rows:filteredInventory, setCategory:setInventoryCategory} =
     useAlertCategories(inventoryByType);
   const inventoryBatch = useBatchSelection(filteredInventory, JSON.stringify([preferredMall, 'inventory', inventoryType, activeInventoryCategory]), item => item.alertKey);
+
+  async function saveActivityThreshold(value: number) {
+    if (busy || refreshing || !preferredMall) return;
+    if (!Number.isInteger(value) || value < 1 || value > 500) {
+      setThresholdNotice('请输入 1 到 500 之间的整数。');
+      return;
+    }
+    setBusy(true);
+    setThresholdNotice('正在保存…');
+    try {
+      const saved = await api<{mallId: string; settings: {activity_low_stock_threshold: number}}>(
+        '/api/tracking/settings', {mall_id: preferredMall, activity_low_stock_threshold: value});
+      if (scope.current !== preferredMall) return;
+      if (saved.mallId !== preferredMall || saved.settings?.activity_low_stock_threshold !== value) {
+        throw Error('未能确认本店阈值，请刷新核对。');
+      }
+      setThresholdNotice('已保存，正在刷新…');
+      const message = await load(undefined, true);
+      if (scope.current === preferredMall) setThresholdNotice(`已保存本店活动阈值 ${value} 件。${message}`);
+    } catch (reason) {
+      if (scope.current === preferredMall) {
+        setThresholdNotice('保存失败，' + (reason instanceof Error ? reason.message : '请重试。'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function updateNotifySettings(patch: Record<string, unknown>) {
     setNotifyBusy(true);
@@ -775,6 +885,7 @@ export default function Patrol({
               category ? '类目：' + category : '',
               item.activityStatusLabel || '',
               item.activityNames?.length ? item.activityNames.join(' / ') : '',
+              item.soldOutActivityNames?.length ? '已售罄活动：' + item.soldOutActivityNames.join(' / ') : '',
               '加速器：' + (item.acceleratorStatusLabel || '待确认') + (item.acceleratorFromStale && !item.trafficAttentionFromStale ? '（加速器快照较旧）' : ''),
               item.trafficAttentionFromStale ? '快照较旧' : '',
             ].filter(Boolean).join(' · ')}
@@ -794,9 +905,18 @@ export default function Patrol({
     });
   }
 
-  const pendingText = `健康预警 ${healthUncleared} 条、流量待关注 ${trafficUncleared} 条、客服与订单提醒 ${shopUncleared} 项`
-    + (deadlines.pending ? `、订单时效 ${deadlines.pending} 单（发货逾期 ${deadlines.counts.lateShip}，超预计未签收 ${deadlines.counts.lateDelivery}）` : '')
-    + (warehousePending ? `、店铺库存补货 ${warehousePending} 件商品` : '') + '未处理'
+  const pendingGroups = [
+    (professional || healthUncleared) && `健康预警 ${healthUncleared} 条`,
+    (professional || trafficUncleared) && `流量待关注 ${trafficUncleared} 条`,
+    (professional || shopUncleared) && `客服与订单提醒 ${shopUncleared} 项`,
+    deadlines.pending && `订单时效 ${deadlines.pending} 单` + (
+      deadlines.counts.lateShip || deadlines.counts.lateDelivery
+        ? `（发货逾期 ${deadlines.counts.lateShip}，超预计未签收 ${deadlines.counts.lateDelivery}）`
+        : '（临期）'
+    ),
+    warehousePending && `店铺库存补货 ${warehousePending} 件商品`,
+  ].filter(Boolean);
+  const pendingText = (pendingGroups.join('、') || `巡店预警 ${pendingTotal} 项`) + '未处理'
     + (hotUncleared ? `，其中爆品高危 ${hotUncleared} 件` : '');
   const shopItems: ShopAlert[] = current?.shopAttention?.items || [
     ['customer_service', '客服中心 / 消费者咨询'], ['cancellations', '取消订单'], ['refunds', '退货 / 退款'],
@@ -830,8 +950,16 @@ export default function Patrol({
         description: `客服与订单提醒 · ${item.status === 'unknown' ? '待核对' : item.cleared ? '已处理' : item.status === 'clear' ? '无红点' : '待处理'}`,
         keywords: []});
     }
-    onPatrolSummary({mallId: current.mallId, entries, needsReview, shopPending: shopUncleared + deadlines.pending, inventoryPending: warehousePending, pendingTotal});
-  }, [current, needsReview, shopUncleared, deadlines.pending, warehousePending, pendingTotal, onPatrolSummary, spuTitles]);
+    onPatrolSummary({
+      mallId: current.mallId,
+      entries,
+      needsReview,
+      shopPending: shopUncleared + deadlines.pending,
+      inventoryPending: current.inventoryMonitoring?.unclearedCount ?? 0,
+      strategyPending: current.strategyMonitoring?.unclearedCount ?? 0,
+      pendingTotal,
+    });
+  }, [current, needsReview, shopUncleared, deadlines.pending, pendingTotal, onPatrolSummary, spuTitles]);
 
   const shopCounts = [shopUncleared || !shopUnknown ? `待处理 ${shopUncleared}` : '', shopUnknown ? `待核对 ${shopUnknown}` : ''].filter(Boolean).join(' · ');
   const quietShopItems = shopItems.filter(item => item.status === 'clear');
@@ -922,11 +1050,33 @@ export default function Patrol({
     setExpanded(previous => ({...previous, [detail]: !previous[detail]}));
   }
 
+  function focusList(target: HTMLElement | null) {
+    if (!target) return;
+    target.focus({preventScroll: true});
+    target.scrollIntoView({
+      block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+  }
+
   function jumpToDetail(detail: PatrolDetail) {
     if (compact[detail]) setExpanded(previous => ({...previous, [detail]: true}));
-    requestAnimationFrame(() => detailTargets[detail].current?.scrollIntoView({
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-    }));
+    requestAnimationFrame(() => focusList(detailTargets[detail].current));
+  }
+
+  function openSoldOut() {
+    setInventoryType('activity_zero');
+    setInventoryCategory(allCategories);
+    if (inventoryBatch.onlySelected) inventoryBatch.toggleView();
+    else inventoryBatch.setPage(1);
+    jumpToDetail('inventory');
+  }
+
+  function openStrategy(category: StrategyCategory) {
+    setStrategyCategory(category);
+    setStrategyProductCategory(allCategories);
+    if (strategyBatch.onlySelected) strategyBatch.toggleView();
+    else strategyBatch.setPage(1);
+    requestAnimationFrame(() => focusList(strategyList.current));
   }
 
   function ledgerHeading(detail: 'health' | 'traffic', title: string, count: number, summary: string) {
@@ -946,8 +1096,17 @@ export default function Patrol({
   const sidebarVersionOld = /^\d+\.\d+\.\d+$/.test(collectorVersion) && (versionParts[0] === 0 && (versionParts[1] < 20 || versionParts[1] === 20 && versionParts[2] < 25));
   const slotLabel = current?.window.slot === 'morning' ? '上午 09:00–12:00' : current?.window.slot === 'afternoon' ? '下午 14:00–18:00' : '';
   const warnText = current?.window.active
-    ? `当前是北京时间${slotLabel}巡店时段，还有${pendingText}。可先去巡店处理；关闭后仍可使用其他工具。`
-    : `还有${pendingText}。北京时间每天 09:00–12:00、14:00–18:00 建议巡店消警；关闭后仍可使用其他工具。`;
+    ? `当前是北京时间${slotLabel}巡店时段，还有${pendingText}。请优先核对临期和逾期订单。`
+    : `还有${pendingText}。北京时间每天 09:00–12:00、14:00–18:00 建议巡店消警。`;
+
+  const pendingNotice = showWarn && !showNotice && (
+    <PatrolTicker message={professional ? warnText : pendingText}>
+      {!active && <button type="button" disabled={busy} onClick={handle}>
+        {busy ? '记录中…' : '去巡店'}
+      </button>}
+      <button type="button" disabled={busy} onClick={() => setHandled(signature)}>知道了</button>
+    </PatrolTicker>
+  );
 
   const notifyEnabled = notifyState?.enabled !== false;
   const repeatMinutes = notifyState?.repeatMinutes ?? 10;
@@ -1021,7 +1180,8 @@ export default function Patrol({
       </div>
     </div>
     {notifyNotice && <div className="banner success" role="status">{notifyNotice}</div>}
-    {status ? <div className="banner" role="status">{status}</div> : <p className="panelnote">本次打开后尚未手动刷新预警。</p>}
+    {refreshHint ? <p className="panelnote" role="status">{refreshHint}</p>
+      : status ? <div className="banner" role="status">{status}</div> : <p className="panelnote">本次打开后尚未手动刷新预警。</p>}
     {current.sources && (
       <dl className="patrol-source-details">
         {[...CORE_SOURCES, ...ANALYTICS_SOURCES, ['trafficAttention', '商品流量标记'] as const].map(([key, label]) => {
@@ -1057,22 +1217,8 @@ export default function Patrol({
   </>;
 
   return <>
-    {showWarn && !showNotice && (
-      <div
-        role="alertdialog"
-        aria-modal="false"
-        aria-labelledby="patrol-warn-title"
-        className="patrol-toast-dialog"
-      >
-        <strong id="patrol-warn-title" style={{display: 'block', marginBottom: 8, fontSize: 15.5, fontFamily: 'var(--font-serif)'}}>巡店预警未处理完</strong>
-        <p style={{margin: '0 0 12px', lineHeight: 1.65, fontSize: 13.5}}>{professional ? warnText : pendingText + '。可稍后去巡店处理。'}</p>
-        {error && <p role="alert" style={{margin: '0 0 8px'}}>{error}</p>}
-        <div className="buttons" style={{display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10}}>
-          <Button size="sm" disabled={busy} onClick={handle}>{busy ? '记录中…' : '去巡店'}</Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => setHandled(signature)}>知道了</Button>
-        </div>
-      </div>
-    )}
+    {!active && pendingNotice}
+    {!active && pendingNotice && error && <p className="banner danger" role="alert">{error}</p>}
     <dialog
       ref={noticeDialog}
       className="patrol-stale-notice"
@@ -1124,11 +1270,13 @@ export default function Patrol({
         <div className="sectionhead">
           <h2>待处理事务总览</h2>
           <Button variant="outline" disabled={!preferredMall || busy || refreshing} onClick={() => load(undefined, true)}>
+            <RefreshCw size={15} aria-hidden="true" />
             {refreshing ? '正在重读本地库…' : '刷新预警'}
           </Button>
         </div>
         {!preferredMall && <p>请从「切换本机店铺」选择单个店铺查看巡店预警。</p>}
         {error && <div className="banner danger" role="alert">{error}</div>}
+        {current && refreshHint && <p className="panelnote" role="status">{refreshHint}</p>}
         {collectionError && !inventory?.gap && <p role="alert" className="banner danger">{collectionError}</p>}
         {collectionFeedback && <p className="panelnote" role="status">{collectionFeedback}</p>}
         {preferredMall && !current && !error && <div className="patrol-pulse-deck patrol-pulse-skeleton">
@@ -1140,26 +1288,39 @@ export default function Patrol({
               {detail: 'health', label: '健康预警', count: healthUncleared, sub: hotUncleared ? `含爆品高危 ${hotUncleared} 件` : ''},
               {detail: 'traffic', label: '流量待关注', count: trafficUncleared, sub: !trafficComplete ? '采集待确认' : ''},
               {detail: 'shop', label: '客服与订单提醒', count: shopUncleared, sub: shopUnknown ? `待核对 ${shopUnknown} 项` : ''},
-              ...(inventory ? [{detail: 'inventory' as const, label: '店铺库存补货', count: warehousePending || hotActivityPending,
-                sub: hotActivityPending
-                  ? warehousePending ? `含爆品活动库存 ${hotActivityPending} 件` : `店铺库存待补 0 · 爆品活动库存不足 ${hotActivityPending} 件`
-                  : inventory.gap ? '可售库存待同步' : ''}] : []),
+              ...(inventory ? [{
+                detail: 'inventory' as const, label: '库存补货', count: inventoryItems.length, sub: inventoryBreakdown,
+              }] : []),
             ] as const).map(card => (
               <button type="button" className="patrol-pulse-card" key={card.detail}
                 data-pulse-tone={card.count ? card.detail === 'traffic' ? 'amber' : 'cinnabar' : 'jade'}
                 aria-controls={`patrol-${card.detail}`} onClick={() => jumpToDetail(card.detail)}>
                 <MingyueNumber as="strong" className="patrol-pulse-number" value={card.count} />
                 <span className="patrol-pulse-label">{card.label}</span>
-                {'sub' in card && card.sub && <small>{card.sub}</small>}
+                {card.sub && <small>{card.sub}</small>}
               </button>
             ))}
           </div>
         )}
+        {current && (soldOutCount > 0 || strategyCategories.some(key => strategyCounts[key] > 0)) && (
+          <div className="patrol-shortcuts" role="group" aria-label="重点事项直达">
+            <strong>重点跟进</strong>
+            {soldOutCount > 0 && <button type="button" className="sold-out-link" onClick={openSoldOut}
+              aria-controls="patrol-inventory">
+              活动已售罄 {soldOutCount} 件 <ChevronRight size={14} aria-hidden="true" />
+            </button>}
+            {strategyCategories.map(key => strategyCounts[key] > 0 &&
+              <button key={key} type="button" onClick={() => openStrategy(key)} aria-controls="patrol-strategy">
+                {strategyLabels[key]} {strategyCounts[key]} 件 <ChevronRight size={14} aria-hidden="true" />
+              </button>)}
+          </div>
+        )}
+        {pendingNotice}
       </section>
       {current && current.orderDeadlines !== undefined && <OrderDeadlines key={preferredMall} summary={deadlines}
         version={collectorVersion} busy={collectionBusy} sync={() => void collectNow('order_deadlines')} />}
       <PatrolHotSanctuary key={`sanctuary:${preferredMall}`} mall={preferredMall} active={active} onGoToTrackingList={onTrackSpu} />
-      {current && <section className="panel patrol-list" id="patrol-shop" ref={shopList} aria-label="客服与订单红点预警">
+      {current && <section className="panel patrol-list" id="patrol-shop" ref={shopList} tabIndex={-1} aria-label="客服与订单红点预警">
         {(!shopAllClear || expanded.shop) && <h2>客服与订单提醒 · {shopCounts}</h2>}
         {quietShopItems.length > 0 && <div className="shop-quiet-strip">
           {shopAllClear && !expanded.shop && <h2>客服与订单提醒 <small>· {quietShopItems.length === 4 ? '四项清平，' : ''}暂无红点</small></h2>}
@@ -1201,7 +1362,7 @@ export default function Patrol({
         </div>
       </section>}
       {current && <div className="daily-audit-grid patrol-product-lists" data-quiet-ledger={quietLedger}>
-        <section className="panel patrol-list" id="patrol-health" ref={healthList}>
+        <section className="panel patrol-list" id="patrol-health" ref={healthList} tabIndex={-1}>
           {ledgerHeading('health', '健康预警', healthUncleared, '当前无待处理异常')}
           <div id="patrol-health-details" hidden={healthFolded}>
             {reasonCounts.size > 1 && <PatrolFilters label="健康预警原因筛选" value={activeHealthReason} onChange={setHealthReason}
@@ -1222,7 +1383,7 @@ export default function Patrol({
             {!healthItems.length && <p className="panelnote">当前快照未发现健康异常。</p>}
           </div>
         </section>
-        <section className="panel patrol-list" id="patrol-traffic" ref={trafficList}>
+        <section className="panel patrol-list" id="patrol-traffic" ref={trafficList} tabIndex={-1}>
           {ledgerHeading('traffic', '商品流量待关注', trafficUncleared, (current?.trafficAttention.items.length || 0) ? '当前无待处理商品' : trafficEmpty)}
           <div id="patrol-traffic-details" hidden={trafficFolded}>
             <PatrolCategoryFilters label="流量待关注" filter={activeTrafficCategory}
@@ -1249,7 +1410,7 @@ export default function Patrol({
           </div>
         </div>}
       </div>}
-      {strategy && <section className="panel patrol-list patrol-strategy" id="patrol-strategy" aria-labelledby="patrol-strategy-title">
+      {strategy && <section className="panel patrol-list patrol-strategy" id="patrol-strategy" ref={strategyList} tabIndex={-1} aria-labelledby="patrol-strategy-title">
         <div className="sectionhead">
           <h2 id="patrol-strategy-title">策略与价格监控</h2>
           <p className="panelnote">双扶持正常在跑 {strategy.dualBoostHealthyCount} 件 · 可报活动未报名 {strategyCounts.eligible_not_enrolled} 件 · 待调价对齐 {strategyCounts.needs_price_adjustment} 件</p>
@@ -1267,18 +1428,34 @@ export default function Patrol({
               {alerts(strategyBatch.visibleRows,strategyBatch,'策略与价格监控')}</>
           : <p className="panelnote">{strategyItems.length ? '当前筛选暂无商品。' : (strategy.items.length ? '当前无待处理策略事项。' : '当前快照暂无策略待办。')}</p>}
       </section>}
-      {inventory && <section className="panel patrol-list patrol-inventory" id="patrol-inventory" ref={inventoryList} aria-labelledby="patrol-inventory-title">
+      {inventory && <section className="panel patrol-list patrol-inventory" id="patrol-inventory" ref={inventoryList} tabIndex={-1} aria-labelledby="patrol-inventory-title">
         <div className="sectionhead">
-          <h2 id="patrol-inventory-title">库存补货提醒（库存 {stockLimit}）</h2>
+          <h2 id="patrol-inventory-title">库存补货提醒（店铺 &lt; {threshold} · 已出单活动 &lt; {activityThreshold}）</h2>
           <span className="panelnote">待处理 {inventory.unclearedCount} 件商品 · 可售库存已覆盖 {inventory.stockCoverage.observedSkus} / {inventory.stockCoverage.totalSkus} 个 SKU</span>
         </div>
+        <Fold title="调整活动库存预警" hint={`已出单且剩余不足 ${activityThreshold} 件`}>
+        <form className="buttons" style={{flexWrap: 'wrap'}} onSubmit={event => {
+          event.preventDefault();
+          void saveActivityThreshold(Number(new FormData(event.currentTarget).get('activityThreshold')));
+        }}>
+          <label>已出单活动预警阈值 &lt; <input key={preferredMall + '/' + activityThreshold}
+            name="activityThreshold" type="number" min={1} max={500} step={1} required
+            defaultValue={activityThreshold} disabled={busy} style={{width: '5.5em'}}/> 件</label>
+          <Button type="submit" size="sm" disabled={busy || refreshing}>保存</Button>
+          <span role="status" className="panelnote">{thresholdNotice}</span>
+        </form>
+        </Fold>
         {inventory.gap && <div className="patrol-inventory-gap">
-          <div><p>{inventory.gap}</p><small>活动剩余库存{stockLimit}的商品已检出 {inventoryItems.filter(item => item.stockTypes.includes('activity')).length} 件。</small></div>
+          <div><p>{inventory.gap}</p><small>活动库存已售罄或已出单且剩余 &lt; {activityThreshold} 件的商品已检出 {inventoryItems.filter(item => item.stockTypes.includes('activity')).length} 件。</small></div>
           <Button variant="outline" size="sm" disabled={collectionBusy} onClick={() => void collectNow('product_status')}>更新在售商品</Button>
           {collectionError && <span role="alert">{collectionError}</span>}
         </div>}
         <PatrolFilters label="库存补货提醒类型筛选" value={inventoryType} onChange={setInventoryType}
-          options={[['', '全部'], ['warehouse', '店铺可售库存 ' + stockLimit], ['activity', '活动剩余库存 ' + stockLimit], ['hot', '仅看爆品缺货']].map(([value, label]) => ({
+          options={[
+            ['', '全部'], ['activity_zero', '活动已售罄（0 件）'],
+            ['activity', `活动剩余 < ${activityThreshold}（已出单）`],
+            ['warehouse', `店铺可售 < ${threshold}`], ['hot', '仅看爆品缺货'],
+          ].map(([value, label]) => ({
             value, label, count: inventoryItems.filter(item => matchesInventoryType(item, value)).length,
           }))}/>
         <PatrolCategoryFilters label="库存补货提醒" filter={activeInventoryCategory}
@@ -1304,6 +1481,7 @@ export default function Patrol({
                 <div className="patrol-inventory-identity">
                   <strong><ProductTitlePreview title={previewTitle} spuId={item.spuId} images={previewImages}>SPU {item.spuId}</ProductTitlePreview></strong>
                   {item.isHot && <span className="tag inventory-hot">爆品缺货</span>}
+                  {item.minActivityRemainingStock === 0 && <span className="tag red">活动已售罄</span>}
                   {item.cleared && <span className="tag green">已消警</span>}
                   <label className="batch-row-check"><input type="checkbox" aria-label={'选择库存补货提醒 SPU ' + item.spuId}
                     checked={inventoryBatch.isSelected(item)} onChange={e => inventoryBatch.toggle(item, e.target.checked)}/>选择</label>

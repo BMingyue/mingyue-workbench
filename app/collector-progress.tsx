@@ -1,4 +1,5 @@
 'use client';
+import {countToolUse} from './tool-usage';
 
 import {type CSSProperties, useEffect, useSyncExternalStore, useState} from 'react';
 import {Button} from '@/components/ui/button';
@@ -9,6 +10,7 @@ type CollectionReceipt = {command_id?: string; status?: string; message?: string
 const listeners = new Set<() => void>();
 const fullRequests = new Map<string, Promise<CollectionReceipt>>();
 let control: Row | null = null;
+let controlEtag = '';
 let pending: Promise<void> | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -26,10 +28,14 @@ function schedulePoll() {
 
 export function refreshCollectorControl() {
   if (pending) return pending;
-  pending = fetch('/api/collector/control', {cache:'no-store', signal:AbortSignal.timeout(8000)})
+  pending = fetch('/api/collector/control', {
+    cache: 'no-store', signal: AbortSignal.timeout(8000),
+    headers: controlEtag ? {'If-None-Match': controlEtag} : undefined,
+  })
     .then(async response => {
-      if (!response.ok) return;
+      if (response.status === 304 || !response.ok) return;
       control = await response.json();
+      controlEtag = response.headers.get('ETag') || '';
       listeners.forEach(notify => notify());
     }).catch(() => {}).finally(() => { pending = undefined; schedulePoll(); });
   return pending;
@@ -110,6 +116,7 @@ export function FullCollectionButton({mall, clientId, disabled, outlined, onSubm
   const fullSync = fullCollectionTask(commands, mall);
   const submitting = Boolean(mall && submittingMall === mall);
   async function submit() {
+    countToolUse('full-sync');
     setSubmittingMall(mall);
     try {
       const receipt = await requestFullCollection(mall, client?.client_id || clientId);

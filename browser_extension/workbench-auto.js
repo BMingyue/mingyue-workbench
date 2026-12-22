@@ -312,9 +312,9 @@ async function wbPrepareManualSourceTab(tab,force,state){
  }
  return tab;
 }
-async function wbAutoCall(tabId,command,payload={}, {readyTimeout=10000}={}){
+async function wbAutoCall(tabId,command,payload={}, {readyTimeout=10000,adsWorker,adsEntry=false}={}){
  const timeout=command==='ACTIVITIES'?1020000:['PRODUCTS','ADS_REPORTS','ORDERS','MONEY'].includes(command)?600000:
-  ['VERIFY_SELLER_SHOP','ADS_AUTH_STATUS','ADS_SELECT_US','ADS_SELECT_SHOP'].includes(command)?15000:180000;
+  command==='ADS_AUTH_STATUS'?25000:['VERIFY_SELLER_SHOP','ADS_SELECT_US','ADS_SELECT_SHOP'].includes(command)?15000:180000;
  const ownership=wbLiveSilentTabs.get(tabId),track=ownership?.track;
  const suppressAuthTrip=ownership?.isolateAuth;
  let lastError;
@@ -322,14 +322,10 @@ async function wbAutoCall(tabId,command,payload={}, {readyTimeout=10000}={}){
   let timer,abortListener;
   try{
    track?.checkCancelled();
-   const tab=await wbWaitForTabReady(tabId,readyTimeout,track);
-   if(suppressAuthTrip){
-    const url=new URL(tab?.url||'about:blank');
-    if(globalThis.wbAuthUrl?.(tab?.pendingUrl)||globalThis.wbAuthUrl?.(url.href)||url.origin!==WB_ADS_ORIGIN)throw Error(wbAdsLoginMessage);
-    if(tab.status!=='complete'||tab.pendingUrl&&tab.pendingUrl!==tab.url||
-       url.pathname!=='/ad-list.html'&&(command!=='ADS_AUTH_STATUS'||url.pathname!=='/index.html')){
-     throw Error('商品推广采集页面已变化，本批不保存');
-    }
+   const tab=adsWorker ? await chrome.tabs.get(tabId) : await wbWaitForTabReady(tabId,readyTimeout,track);
+   if(suppressAuthTrip || adsWorker){
+    if(!adsWorker)throw Error('商品推广临时页标识缺失，本批不保存');
+    wbAdsCheckPage(adsWorker,tab,adsEntry && command==='ADS_AUTH_STATUS');
    }
    track?.checkCancelled();
    const response=chrome.tabs.sendMessage(tabId,{type:'TEMU_COLLECT',tabId,command,payload,timeout});
@@ -346,6 +342,7 @@ async function wbAutoCall(tabId,command,payload={}, {readyTimeout=10000}={}){
     if(r?.errorCode==='FLOW_EMPTY_SUMMARY')error.errorCode='FLOW_EMPTY_SUMMARY';
     if(r?.acceleratorBatchTruncated===true)error.acceleratorBatchTruncated=true;
     if(r?.rateLimited===true)error.rateLimited=true;
+    if(suppressAuthTrip && r?.retryable===true)error.retryable=true;
     if(expired){
      const authUrl=globalThis.wbAuthUrl?.(r.authUrl) ? r.authUrl : tab?.url;
      const redirect=!suppressAuthTrip&&wbCrossOriginAuthError(authUrl,wbLiveSilentTabs.get(tabId)?.sourceOrigin);
@@ -359,7 +356,8 @@ async function wbAutoCall(tabId,command,payload={}, {readyTimeout=10000}={}){
    track?.checkCancelled();
    lastError=error;
    if(!suppressAuthTrip&&await wbPauseOnAuthError(error))throw wbAuthError(error.authUrl);
-   if(command==='ADS_SELECT_US'||command==='ADS_SELECT_SHOP'||!wbTransientTabMessageError(error)||attempt===2)throw error;
+   // An ads retry must start with a fresh shop and region check, never a blind resend.
+   if(suppressAuthTrip||command==='ADS_SELECT_US'||command==='ADS_SELECT_SHOP'||!wbTransientTabMessageError(error)||attempt===2)throw error;
    await wbTabMessageSleep(250*(attempt+1));
   }finally{
    clearTimeout(timer);
@@ -647,8 +645,9 @@ async function wbAutoTick(tab,force=false,expectedMall="",onProgress=async()=>{}
    validDimensions.push(dimension);
    await wbAutoWrite({message:`${shop.name}：已静默保存 ${validDimensions.length}/${dimensions.length} 个有效范围`});
   }
-  const sync=await wbFlush();
-   if(sync.pending)throw Error('流量已保存在扩展，待补传 '+sync.pending+' 批：'+(sync.last_error||'本地尚未接收'));
+  const sync=await wbFlush({focusPath:'/api/client/flow-overviews',focusMall:mall});
+  const waiting=sync.focusPending??sync.pending;
+   if(waiting)throw Error('流量已保存在扩展，待补传 '+waiting+' 批：'+(sync.focusError||'本地尚未接收'));
    if(!validDimensions.length||!validDimensions.some(dimension=>dimension===0||dimension===1))throw Error('本轮实时与近1日均无有效汇总，未更新自动采集完成状态；其他已采集范围保留');
    const warning=emptyDimensions.length?emptyDimensions.map(dimension=>wbFlowRangeNames[dimension]).join('、')+'汇总为空，已保留上次数据；下周期自动重试':'';
    const finishedStamp=Date.now();
@@ -789,6 +788,7 @@ async function wbOrdersTick(sourceTab,force=false,expectedMall='',onProgress=asy
    if (!batches.length && !scanDeadlines) return {finishedAt:Date.now(),message:'所选区间订单已完整，无需重复补采'};
    const totalDays=batches.reduce((total,batch)=>total+batch.length,0);
    let savedDays=0,savedRows=0,missingPrices=0,expectedRows=0;
+   let pendingOrders='';
    const counts=()=>({current:savedDays,total:totalDays,unit:'天',items_collected:savedRows,items_total:expectedRows});
    const progress=message=>onProgress(message,counts());
    run.orderProgress=data=>({...counts(),items_total:Math.max(expectedRows,savedRows+(data.stage==='orders'?Number(data.rows)||0:0))});
@@ -818,16 +818,23 @@ async function wbOrdersTick(sourceTab,force=false,expectedMall='',onProgress=asy
       store_name:storeName,start_date:start,end_date:end,source_origin:WB_US_SELLER_ORIGIN,complete,rows,
       crawl_result:{source:'browser_extension',source_mall_id:mall,source_origin:WB_US_SELLER_ORIGIN,
        source_url:WB_US_SELLER_ORIGIN+WB_ORDER_PATH,complete}}});
-     const sync=await wbFlush();
-     if(sync.pending)throw Error('订单已缓存在扩展，待补传 '+sync.pending+' 批，请确认本地服务在线');
+     const sync=await wbFlush({focusPath:'/api/client/orders/upload',focusMall:mall});
+     const waiting=sync.focusPending??sync.pending;
+     if(waiting){
+      // A later order chunk cannot seal this range until the first is
+      // acknowledged. The independent deadline scan can still run.
+      pendingOrders='订单已缓存在扩展，待补传 '+waiting+' 批，请确认本地服务在线';
+      break;
+     }
      savedRows+=rows.length;
      if(last)savedDays+=days.length;
      await progress('已保存 '+savedDays+'/'+totalDays+' 天订单，共 '+savedRows+' 行');
     }
+    if(pendingOrders)break;
     missingPrices+=batchMissing;
    }
    await run.checkCancelled?.();
-   let message='订单已同步 '+savedDays+' 天，共 '+savedRows+' 行';
+   let message=pendingOrders||'订单已同步 '+savedDays+' 天，共 '+savedRows+' 行';
    if (scanDeadlines) {
     const endDate = wbAutoDay();
     const startDate = new Date(Date.parse(endDate) - 89 * 86400000).toISOString().slice(0,10);
@@ -846,11 +853,14 @@ async function wbOrdersTick(sourceTab,force=false,expectedMall='',onProgress=asy
       start_date:startDate, end_date:endDate, source_origin:scan.sourceOrigin,
       crawl_result:{complete:true, total:scan.rows.length, pools:scan.poolTotals},
     }});
-    if (!accepted || (await wbFlush()).pending) throw Error('订单时效尚未同步至本地工作台');
+    if (!accepted) throw Error('订单时效尚未加入本地同步队列');
+    const sync=await wbFlush({focusPath:'/api/client/order-deadlines',focusMall:mall});
+    if (sync.focusPending??sync.pending) throw Error([pendingOrders,'订单时效尚未同步至本地工作台'].filter(Boolean).join('；'));
     await wbAutoWrite(state => ({scopes:{...state.scopes, ['deadlines:'+mall]:{updatedAt:Date.now()}}}));
     message = (deadlinesOnly ? '' : message + '，') + '已核对时效 ' + scan.rows.length + ' 单';
     if (deadlinesOnly) await onProgress(message, {unit:'单', current:scan.rows.length, total:scan.rows.length});
    }
+   if(pendingOrders)throw Error(message);
    if(missingPrices)throw Error(message+'，其中 '+missingPrices+' 行供货价缺失，需补采');
    return {finishedAt:Date.now(),message};
   }catch(error){
@@ -883,42 +893,71 @@ async function wbAdsDates(mall,today,full,fallbackFull=full,range,windowDays=30)
  if(!Number.isInteger(span)||span<0||span>180||range&&endDate>today)throw Error('商品推广补采日期无效');
  const dateWindow=Array.from({length:span+1},(_,index)=>new Date(first+index*86400000).toISOString().slice(0,10));
  const latest=dateWindow.slice(-2);
- try{
-  const response=await wbBridgeFetch('/api/bridge/coverage',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({mall_id:mall,start_date:dateWindow[0],end_date:dateWindow.at(-1)}),signal:AbortSignal.timeout(5000)});
-  if(!response.ok)throw Error('推广覆盖查询失败');
-  const {mall_id,missing_dates,refresh_dates,finalized_dates=[],earliest_available}=await response.json();
+ for(let attempt=0;attempt<2;attempt++){
+  let coverage;
+  try{
+   const response=await wbBridgeFetch('/api/bridge/coverage',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({mall_id:mall,start_date:dateWindow[0],end_date:dateWindow.at(-1)}),signal:AbortSignal.timeout(15000)});
+   if(!response.ok)throw Error('推广覆盖查询失败');
+   coverage=await response.json();
+   if(!Array.isArray(coverage.missing_dates)||!Array.isArray(coverage.refresh_dates))throw Error('推广覆盖响应无效');
+  }catch{
+   if(!attempt)await wbTabMessageSleep(500);
+   continue;
+  }
+  const {mall_id,missing_dates,refresh_dates,finalized_dates=[],earliest_available}=coverage;
   if(mall_id!=null&&String(mall_id)!==mall)throw Error('推广覆盖范围的店铺与当前采集店铺不一致');
-  if(!Array.isArray(missing_dates)||!Array.isArray(refresh_dates))throw Error('推广覆盖响应无效');
   const wanted=new Set([...(range?[]:latest),...missing_dates,...(range||full?refresh_dates:[])]);
   const finalized=new Set(range?finalized_dates:[]);
   return {dates:dateWindow.filter(day=>wanted.has(day)&&!finalized.has(day)&&(!range||!earliest_available||day>=earliest_available)),
    coverageChecked:true,earliestAvailable:earliest_available};
- }catch{
-  if(range)throw Error('无法查询所选区间的推广覆盖情况，请稍后重试');
-  return {dates:fallbackFull?dateWindow.slice(-7):latest,coverageChecked:false};
+ }
+ if(range)throw Error('无法查询所选区间的推广覆盖情况，请稍后重试');
+ return {dates:fallbackFull?dateWindow.slice(-7):latest,coverageChecked:false};
+}
+
+function wbAdsPage(worker,page){
+ const owner=wbLiveSilentTabs.get(worker.id);
+ if(!owner?.isolateAuth || owner.mall!==worker.mall || page.id!==worker.id ||
+    page.cookieStoreId!==worker.cookieStoreId || page.windowId!==worker.windowId ||
+    Boolean(page.incognito)!==worker.incognito)throw Error('商品推广浏览器会话已变化，本批不保存');
+ const url=new URL(page.url||'about:blank');
+ if(page.status!=='complete'||page.pendingUrl)return '加载中';
+ if(globalThis.wbAuthUrl?.(url.href) ||
+    (url.hostname.endsWith('.temu.com') && /^\/(?:login|auth|signin|sso|authorize)(?:[./_-]|$)/i.test(url.pathname)))return '登录页';
+ if(url.origin!==WB_ADS_ORIGIN || !['/index.html','/ad-list.html'].includes(url.pathname))return '跳转中';
+ const markers=url.searchParams.getAll(worker.param);
+ if(markers.length && (markers.length!==1 || markers[0]!==worker.marker))throw Error('商品推广临时页标识已变化，本批不保存');
+ if(url.pathname==='/ad-list.html' && !markers.length)return '未标记列表';
+ return url.pathname;
+}
+
+function wbAdsCheckPage(worker,page,allowEntry=false){
+ const path=wbAdsPage(worker,page);
+ if(path!=='/ad-list.html' && !(allowEntry && path==='/index.html')){
+  throw Object.assign(Error('商品推广采集页面已变化，本批不保存'),{retryable:true});
  }
 }
 
-async function wbAdsReady(worker,context,entry=false){
- const deadline=Date.now()+10000;
+async function wbAdsWaitStable(worker,context,entry=false){
+ const deadline=Date.now()+16000;
+ let lastUrl,stableSince,path;
  do{
   await context.checkCancelled?.();
   const page=await chrome.tabs.get(worker.id);
-  if(worker.cookieStoreId&&page.cookieStoreId!==worker.cookieStoreId ||
-     Number.isInteger(worker.windowId)&&page.windowId!==worker.windowId)throw Error('商品推广浏览器会话已变化，本批不保存');
-  if(page.status==='complete'&&(!page.pendingUrl||page.pendingUrl===page.url)){
-   const url=new URL(page.url);
-   if(globalThis.wbAuthUrl?.(page.url)||url.origin!==WB_ADS_ORIGIN){
-    if(!entry)throw Error(wbAdsLoginMessage);
-   }else{
-    if(url.pathname==='/index.html'&&!entry)throw Error(wbAdsLoginMessage);
-    if(url.pathname==='/ad-list.html'||entry&&url.pathname==='/index.html')return url.pathname;
-   }
+  path=wbAdsPage(worker,page);
+  if(path==='加载中' || !lastUrl || lastUrl!==page.url){
+   lastUrl=path==='加载中' ? null : page.url;
+   stableSince=Date.now();
   }
+  const elapsed=Date.now()-stableSince;
+  if(path==='/ad-list.html' && elapsed>=500)return path;
+  if(path==='/index.html' && elapsed>=(entry?500:3000))return path;
+  if(path==='未标记列表' && elapsed>=1000)return path;
   await wbTabMessageSleep(250);
  }while(Date.now()<deadline);
- throw Error(entry?wbAdsLoginMessage:'商品推广页面未就绪，请稍后重试');
+ if(path==='登录页' && Date.now()-stableSince>=3000)throw Error(wbAdsLoginMessage);
+ throw Error('商品推广页面未就绪，请稍后重试');
 }
 
 async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},stageContext){
@@ -959,7 +998,7 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
      url:['https://agentseller.temu.com/*','https://agentseller-us.temu.com/*']}).catch(()=>[]))
      .filter(candidate=>sameSession(candidate)&&wbSellerUrl(candidate.url));
     const shops=await Promise.all(sellers.map(wbSellerMallCookie));
-    if(!shops.includes(mall)&&shops.some(Boolean))throw Object.assign(Error('商家后台当前店铺已变化，本批不保存'),{scopeMismatch:true});
+    if(!shops.includes(mall))throw Object.assign(Error('商家后台当前店铺已变化或无法确认，本批不保存'),{scopeMismatch:true});
    };
    await checkRunning();
    await checkSeller();
@@ -979,7 +1018,14 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
    const earliestNotice=day=>`已达平台最早可查日期 ${day}`;
    if(!dates.length)return finish(earliestAvailable&&range?.start_date<earliestAvailable ?
     earliestNotice(earliestAvailable)+'，可查日期无需补采' : '所选日期区间已完整，无需重复补采');
-   const name=identity.shops?.find(shop=>String(shop.mall_id)===mall)?.name||identity.store_name||'';
+   // The background poll may have routed this command with only the seller cookie.
+   let name=String(identity.shops?.find(shop=>String(shop.mall_id)===mall)?.name||identity.store_name||'').trim();
+   if(!name){
+    const current=await wbCollectionIdentity(tab,true);
+    if(String(current?.current_mall_id)!==mall)throw Error('商家后台当前店铺无法确认，本批不保存');
+    name=String(current.shops?.find(shop=>String(shop.mall_id)===mall)?.name||current.store_name||'').trim();
+   }
+   if(!name)throw Error('商家后台店铺名称未确认，本批不保存');
    await wbAutoWrite({lastAutoStage:'ads',message:'正在后台静默采集商品推广'});
    await onProgress('正在验证商品推广店铺',{current:0,total:dates.length,unit:'天'});
    await checkRunning();
@@ -991,29 +1037,47 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
    const openWorker=async()=>{
     const created=await wbCreateSilentTab(list,{sourceOrigin,sourceTabId:tab.id,mall,
      windowId:tab.windowId,cookieStoreId:tab.cookieStoreId,isolateAuth:true,track:context.collection?context:undefined});
-    worker={id:created.id,param,marker,windowId:tab.windowId,cookieStoreId:tab.cookieStoreId,suppressAuthTrip:true};
+    worker={id:created.id,param,marker,mall,windowId:tab.windowId,cookieStoreId:tab.cookieStoreId,
+     incognito:Boolean(tab.incognito),suppressAuthTrip:true};
     context.worker=worker;
     context.onWorkerTab?.(created.id);
    };
    let switchAttempted=false;
    let shopAttempted=false;
+   let entryAttempted=false;
+   const call=(command,payload,adsEntry=false)=>wbAutoCall(worker.id,command,payload,{adsWorker:worker,adsEntry});
+   const navigate=async url=>{
+    await checkRunning();
+    await checkSeller();
+    wbAdsPage(worker,await chrome.tabs.get(worker.id));
+    await chrome.tabs.update(worker.id,{url});
+   };
+   const waitForList=async()=>{
+    const path=await wbAdsWaitStable(worker,context,entryAttempted);
+    if(path==='/ad-list.html')return;
+    // A signed-in SSO landing can remain on the entry page or strip the URL marker.
+    // Never select a shop/region or collect on either page. Reopen our marked list.
+    if(path==='/index.html')await call('ADS_AUTH_STATUS',{currentOnly:true},true);
+    await navigate(list);
+    if(await wbAdsWaitStable(worker,context)!=='/ad-list.html')throw Error('商品推广页面未就绪');
+   };
    const readScope=async(allowShopSwitch=false)=>{
-    const auth=await wbAutoCall(worker.id,'ADS_AUTH_STATUS',{currentOnly:true});
-    if(String(auth.mallId||'')===mall)return auth;
+    const auth=await call('ADS_AUTH_STATUS',{currentOnly:true});
     const currentName=String(auth.mallName||'').trim();
-    const targetName=String(name).trim();
-    const shop=currentName&&targetName?'（推广：'+currentName.slice(0,60)+'，任务：'+targetName.slice(0,60)+'）':'';
-    const mismatch=Error('商品推广当前店铺与工作台所选店铺不一致'+shop+'，请在推广平台切回当前店铺后再采集');
-    if(!allowShopSwitch || shopAttempted || !currentName || !targetName || currentName===targetName ||
-       !/^\d+$/.test(String(auth.mallId||'')))throw mismatch;
+    const targetName=name;
+    if(String(auth.mallId||'')===mall && currentName===targetName)return auth;
+    const mismatch=Error('商品推广当前店铺与工作台所选店铺不一致，请在推广平台切回当前店铺后再采集');
+    if(!allowShopSwitch || shopAttempted || switchAttempted || !currentName || currentName===targetName ||
+       String(auth.mallId)===mall || !/^\d+$/.test(String(auth.mallId||'')))throw mismatch;
 
-    const account=await wbAutoCall(worker.id,'ADS_AUTH_STATUS',{currentOnly:false});
+    const account=await call('ADS_AUTH_STATUS',{currentOnly:false});
     const shops=Array.isArray(account.shops)?account.shops:[];
     const unique=(id,label)=>{
      const candidates=shops.filter(item=>String(item.mall_id)===id || String(item.name).trim()===label);
      return candidates.length===1 && String(candidates[0].mall_id)===id && String(candidates[0].name).trim()===label;
     };
-    if(String(account.mallId)!==String(auth.mallId) || !unique(String(auth.mallId),currentName) ||
+    if(String(account.mallId)!==String(auth.mallId) || String(account.mallName).trim()!==currentName ||
+       !unique(String(auth.mallId),currentName) ||
        !unique(mall,targetName))throw mismatch;
     await checkRunning();
     await checkSeller();
@@ -1022,28 +1086,34 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
     shopAttempted=true;
     await onProgress('正在切换到任务对应的推广店铺并复核',{current:0,total:dates.length,unit:'天'});
     try{
-     await wbAutoCall(worker.id,'ADS_SELECT_SHOP',{mallId:mall,currentName,targetName,marker});
+     await call('ADS_SELECT_SHOP',{mallId:mall,currentName,targetName,marker});
     }catch(error){
+     // Only an explicit pre-click failure is safe to replay. A disconnected
+     // port may indicate a successful switch followed by a reload.
+     if(error.retryable)shopAttempted=false;
      if(!wbTransientTabMessageError(error))throw error;
     }
     for(let attempt=0;attempt<8;attempt++){
      await checkRunning();
      await wbTabMessageSleep(500);
-     await wbAdsReady(worker,context,true);
-     const confirmed=await wbAutoCall(worker.id,'ADS_AUTH_STATUS',{currentOnly:true});
+     await waitForList();
+     const confirmed=await call('ADS_AUTH_STATUS',{currentOnly:true});
      if(String(confirmed.mallId)===String(auth.mallId))continue;
      if(String(confirmed.mallId)!==mall || String(confirmed.mallName).trim()!==targetName)throw mismatch;
      await checkSeller();
      // Discard the prior shop's report page and restore the owned marker after navigation.
-     await chrome.tabs.update(worker.id,{url:list});
-     await wbAdsReady(worker,context);
+     await navigate(list);
+     await waitForList();
      return readScope();
     }
     throw Error('商品推广切换后未确认目标店铺，本批不保存');
    };
+   const confirmedUs=auth=>auth.usRegionSelected===true &&
+    ((!switchAttempted&&!auth.regionText) || /^当前区域\s*[:：]\s*美国(?:站|区)?$/.test(auth.regionText||''));
    const verify=async(allowSwitch=false)=>{
     const auth=await readScope(allowSwitch);
-    if(auth.usRegionSelected===true)return;
+    if(confirmedUs(auth))return;
+    if(!auth.regionText && (!allowSwitch || switchAttempted))throw Error('商品推广当前区域入口未就绪');
     if(!allowSwitch || switchAttempted || (auth.regionText && !/全球/.test(auth.regionText))){
      throw Error('商品推广当前不是美国区，本批不保存');
     }
@@ -1052,41 +1122,56 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
     switchAttempted=true;
     await onProgress('正在切换商品推广至美国区并复核店铺',{current:0,total:dates.length,unit:'天'});
     try{
-     await wbAutoCall(worker.id,'ADS_SELECT_US',{mallId:mall,marker});
+     await call('ADS_SELECT_US',{mallId:mall,marker});
     }catch(error){
+     if(error.retryable)switchAttempted=false;
      // Navigation may close the response port after the single click. Verify before proceeding.
      if(!wbTransientTabMessageError(error))throw error;
     }
     for(let attempt=0;attempt<6;attempt++){
      await checkRunning();
      await wbTabMessageSleep(500);
-     await wbAdsReady(worker,context);
+     await waitForList();
      const confirmed=await readScope();
-     if(confirmed.usRegionSelected===true && /美国/.test(confirmed.regionText||''))return;
+     if(confirmedUs(confirmed))return;
     }
     throw Error('商品推广未确认切换至美国区，本批不保存');
    };
-   const prepareScope=async()=>{
-    try{
-     await wbAdsReady(worker,context);
-     await verify(true);
-    }catch(error){
-     if(!wbAdsLoginError(error))throw error;
+   const checkList=async(stage,{allowSwitch=false,reports}={})=>{
+    for(let retry=0;retry<=2;retry++){
      await checkRunning();
-     await chrome.tabs.update(worker.id,{url:entry});
-     const path=await wbAdsReady(worker,context,true);
-     if(path==='/index.html'){
-      await wbAutoCall(worker.id,'ADS_AUTH_STATUS',{currentOnly:true});
-      await chrome.tabs.update(worker.id,{url:list});
-      await wbAdsReady(worker,context);
+     await checkSeller();
+     try{
+      await waitForList();
+      await verify(allowSwitch);
+      await checkRunning();
+      await checkSeller();
+      wbAdsCheckPage(worker,await chrome.tabs.get(worker.id));
+      if(reports)return await call('ADS_REPORTS',reports);
+      return;
+     }catch(error){
+      if(wbAdsTabMissing(error) || context.cancelled?.())throw error;
+      const login=wbAdsLoginError(error);
+      const transient=error.retryable || wbTransientTabMessageError(error) ||
+       /商品推广(?:页面未就绪|采集页面已变化|当前区域入口未就绪)|页面已刷新|页面未返回有效数据/.test(error.message);
+      if(!login && !transient)throw error;
+      if(retry===2 || (login && entryAttempted)){
+       const path=wbAdsPage(worker,await chrome.tabs.get(worker.id));
+       const reason=login ? wbAdsLoginMessage : '商品推广临时页多次跳转、重载或控件未就绪，本批不保存';
+       throw Object.assign(Error(reason+'（'+stage+'，'+path+'，已重试 '+retry+' 次）'),{adsDiagnostic:true});
+      }
+      if(login){
+       entryAttempted=true;
+       await navigate(entry);
+      }
+      await wbTabMessageSleep(250*(retry+1));
      }
-     await verify(true);
     }
    };
    for(let attempt=0;attempt<2;attempt++){
     try{
      await openWorker();
-     await prepareScope();
+     await checkList('准备推广页',{allowSwitch:true});
      break;
     }catch(error){
      // A closed helper can be replaced once, only before switches or report reads.
@@ -1099,29 +1184,15 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
      await onProgress('推广临时页已关闭，正在重新打开并核对店铺',{current:0,total:dates.length,unit:'天'});
     }
    }
-   const checkList=async()=>{
-    const page=await chrome.tabs.get(worker.id);
-    if(globalThis.wbAuthUrl?.(page.pendingUrl)||globalThis.wbAuthUrl?.(page.url))throw Error(wbAdsLoginMessage);
-    if(page.status!=='complete'||page.pendingUrl&&page.pendingUrl!==page.url||
-       new URL(page.url).origin!==WB_ADS_ORIGIN||new URL(page.url).pathname!=='/ad-list.html'){
-     throw Error('商品推广采集页面已变化，本批不保存');
-    }
-   };
    const ordered=[...dates].reverse();
    let saved=0,earliest=earliestAvailable,earliestTimeMs=null,reason='',limited=false;
    for(let offset=0;offset<ordered.length;offset+=15){
     const batch=ordered.slice(offset,offset+15).filter(day=>!earliest||day>=earliest);
     if(!batch.length)break;
-    await checkRunning();
-    await checkSeller();
-    await checkList();
-    await verify();
-    const result=await wbAutoCall(worker.id,'ADS_REPORTS',{dates:batch,mallId:mall,batchOffset:offset,totalDays:ordered.length});
-    await checkRunning();
-    await checkList();
-    await verify();
-    await checkList();
-    await checkSeller();
+    const result=await checkList('读取推广日报',{reports:{
+     dates:batch,mallId:mall,mallName:name,batchOffset:offset,totalDays:ordered.length,
+    }});
+    await checkList('保存前复核');
     const learnedLimit=result.earliestAdDate&&(result.earliestAdDate!==earliest||earliestTimeMs==null);
     if(result.earliestAdDate){
      earliest=result.earliestAdDate;
@@ -1132,8 +1203,9 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
      await context.checkCancelled?.();
      await wbEnqueue({method:'POST',path:'/api/client/ads/save',body:{mall_id:mall,store_name:name,
       reports,earliest_ad_date:earliest,earliest_time_ms:earliestTimeMs}});
-     const sync=await wbFlush();
-     if(sync.pending)throw Error(`推广数据已保存在扩展，待补传 ${sync.pending} 批，请确认本地数据服务在线`);
+     const sync=await wbFlush({focusPath:'/api/client/ads/save',focusMall:mall});
+     const waiting=sync.focusPending??sync.pending;
+     if(waiting)throw Error(`推广数据已保存在扩展，待补传 ${waiting} 批，请确认本地数据服务在线`);
      saved+=reports.length;
     }
     const failed=result.failedDates?.filter(item=>!earliest||item.date>=earliest)||[];
@@ -1149,7 +1221,7 @@ async function wbAdsTick(tab,force=false,expectedMall="",onProgress=async()=>{},
    if(truncated)await onProgress(earliestNotice(earliest),{current:ordered.length,total:ordered.length,unit:'天',items_collected:saved});
    return finish(`商品推广已同步 ${saved} 天`+(truncated?'，'+earliestNotice(earliest):''));
   }catch(error){
-   const message=wbAdsLoginError(error)?wbAdsLoginMessage:
+   const message=error?.adsDiagnostic ? error.message : wbAdsLoginError(error)?wbAdsLoginMessage:
     wbAdsTabMissing(error)?'推广采集页面已关闭，请保留商家后台页面后重试商品推广':String(error?.message||error);
    if(key&&!((await wbAutoRead()).authPaused)&&!context.cancelled?.()){
     await wbAutoWrite(state=>{

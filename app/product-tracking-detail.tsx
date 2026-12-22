@@ -325,6 +325,7 @@ function DetailDialog({mall, spuId, onClose, onSaved, onGoToTrackingList}: Detai
   const product = detail?.product;
   const days = [...(detail?.timeline || [])].sort((a, b) => a.date.localeCompare(b.date));
   const threshold = product?.stockThreshold ?? 10;
+  const activityThreshold = product?.activityStockThreshold ?? threshold;
   const close = () => {
     dialog.current?.close();
     onClose();
@@ -390,11 +391,17 @@ function DetailDialog({mall, spuId, onClose, onSaved, onGoToTrackingList}: Detai
         <section className="tracking-detail-section"><h3>SKU 库存明细</h3>
           {product.skus?.length ? <ul className="tracking-sku-list">{product.skus.map(sku => {
             const unjoined = sku.skuSiteJoined === false;
+            const alert = product.lowActivityStockSkus?.find(
+              row => row.skcId === sku.skcId && row.skuId === sku.skuId
+            );
+            const remaining = alert?.remainingStock ?? sku.activeRemainingStock;
+            const lowActivity = remaining != null && remaining < activityThreshold
+              && (product.lowActivityStockSkus == null || !!alert);
             return <li key={sku.skcId + '/' + sku.skuId} className={unjoined ? 'sku-unjoined' : undefined}>
               <strong>{sku.specification || sku.skuId}</strong><span>SKU {sku.skuId}{sku.skuCode && ' · ' + sku.skuCode}</span>
               {unjoined && <span className="tag sku-unjoined-label">{sku.skuSiteReviewLabel || '核价未通过 · 未加站'}</span>}
               <span className={!unjoined && sku.availableStock != null && sku.availableStock < threshold ? 'tracking-stock-low' : undefined}>店铺可售 {sku.availableStock ?? '—'}</span>
-              <span className={!unjoined && sku.activeRemainingStock != null && sku.activeRemainingStock < threshold ? 'tracking-stock-low' : undefined}>活动剩余 {sku.activeRemainingStock ?? '—'}</span>
+              <span className={!unjoined && lowActivity ? 'tracking-stock-low' : undefined}>活动剩余 {remaining ?? '—'}</span>
             </li>;
           })}</ul> : <p>尚无 SKU 库存记录。</p>}
         </section>

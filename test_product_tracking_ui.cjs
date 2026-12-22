@@ -13,7 +13,7 @@ const sku = {skuId: '7001', skcId: '6203', skuCode: 'MY-L', specification: '混�
   declaredPrice: 38, availableStock: 0, activeRemainingStock: 6, activities: []};
 const stageLabels = {new: '新品待破零', cold_start: '冷启动', hot: '爆品', declining: '下跌预警', growing: '爬坡'};
 const settings = {new_product_days: 30, hot_avg7d_orders: 5, hot_peak_day_orders: 10, decline_drop_pct: 35,
-  decline_min_baseline: 2, low_stock_threshold: 10};
+  decline_min_baseline: 2, low_stock_threshold: 10, activity_low_stock_threshold: 8};
 const products = Array.from({length: 22}, (_, i) => {
   const stage = ['new', 'cold_start', 'hot', 'declining'][i] || 'growing';
   const hasLowStock = i === 2;
@@ -23,7 +23,7 @@ const products = Array.from({length: 22}, (_, i) => {
     title: '测试单品 ' + (i + 1), categoryName: i === 1 ? '毛毯' : i === 3 ? 'T恤' : '地垫',
     images: [], skus: [{...sku, skcId}], skuCount: 1, activityNames: [], accelerators: [], saleStatusLabel: '在售',
     siteJoinDate: day(i < 2 ? -10 : -50), productAgeDate: day(i < 2 ? -10 : -50), productAgeSource: 'site_join', productAgeDays: i < 2 ? 10 : 50,
-    stockThreshold: 10, minAvailableStock: hasLowStock ? 0 : 15, hasLowStock, hasLowActivityStock,
+    stockThreshold: 10, activityStockThreshold: 8, minAvailableStock: hasLowStock ? 0 : 15, hasLowStock, hasLowActivityStock,
     lowStockSkus: hasLowStock ? [sku] : [], lowActivityStockSkus: hasLowActivityStock ? [{...sku, skcId, remainingStock: 6, activityName: '冬日场'}] : [],
     isNew: i < 2, isHot: i === 2, autoHot: i === 2, hotSource: i === 2 ? 'auto' : '',
     trackingStage: stage, trackingStageLabel: stageLabels[stage],
@@ -66,6 +66,7 @@ const shops = [{mall_id: mall, name: '测试甲店'}, {mall_id: '222', name: '�
 const control = {clients: {ui: {client_id: 'ui', mall_id: mall, store_name: shops[0].name, at: now, version: '0.29.0'}}, commands: []};
 const detailsRead = [], errors = [], external = [];
 const overviewRead = [];
+let paymentSample = {orderPayOrderNum: 112, orderPayGoodsNum: 113};
 let releaseOverview;
 let milestoneOverride;
 const yesterdayResponse = new Promise(resolve => { releaseOverview = resolve; });
@@ -151,7 +152,17 @@ async function mock(route) {
     if (url.searchParams.get('start_date') === day(-1) && url.searchParams.get('end_date') === day(-1)) {
       await yesterdayResponse;
     }
-    return json(rangeOverview(url, shop));
+    const data = rangeOverview(url, shop);
+    if (process.env.WB_SHARE_TEST && !url.searchParams.has('start_date')) {
+      const counts = [32, 14, 17, 12, 9, 6, 4, 2, 1, 1];
+      const names = ['烟青山水地垫', '素色绒毯', '月影吸水垫', '棉柔短袖', '春日花鸟', '青松迎客', '荷塘月色', '山茶', '远山', '白鹭'];
+      data.products = data.products.map((p, i) => ({
+        ...p, title: names[i] || p.title, todayOrders: counts[i] || 0,
+        productAgeDays: i === 8 ? null : p.productAgeDays,
+      }));
+      data.storeDailyPriceSeries = [{...daily[2], observedOrderCount: 100}];
+    }
+    return json(data);
   }
   if (path === '/api/tracking/product') {
     const spu = url.searchParams.get('spu_id');
@@ -176,6 +187,14 @@ async function mock(route) {
   if (path === '/api/features/product-status') return json({mallId: shop, products, counts: {onSale: products.length,
     hotProducts: products.filter(p => p.isHot).length, lowStock: 1, lowActivityStock: 2}, trash: [], pending: [],
     sources: {products: {captured: now}, activities: {captured: now}, accelerators: {captured: now}}});
+  if (path === '/api/collector/state' && process.env.WB_SHARE_TEST && url.searchParams.get('dataset') === 'flow') {
+    assert.equal(shop, mall);
+    const sample = {_mall_id: mall, _captured: now, time_dimension: 0, data: {
+      result: paymentSample, site_label: '美国', overview_received_at: paymentSample.at || now,
+    }};
+    const other = {...sample, data: {result: {orderPayOrderNum: 999}}};
+    return json({records: {flow: [{...other, _mall_id: '222'}, {...other, time_dimension: 1}, sample]}});
+  }
   if (path === '/api/collector/state') return json({shops, records: {flow: [], ads: []}, receipts: [], counts: {}});
   if (path === '/api/collector/control') return json(control);
   if (path === '/api/state') return json({products: [], scopes: [], entries: [], rules: {}, coverage: {}, catalog: [], collections: [], traffic: [], traffic_captures: []});
@@ -532,7 +551,20 @@ async function run() {
     assert.deepEqual(await nav.getByRole('button').allTextContents(), ['巡店预警', '单品追踪', '数据分析']);
     await button(nav, '单品追踪').click();
     await row('5103').waitFor();
+    if (process.env.WB_SHARE_TEST) {
+      const refreshPayments = async sample => {
+        paymentSample = sample;
+        await button(tracking, '刷新单量占比').click();
+      };
+      await require('./test_order_share.cjs')({page, tracking, dialog, evidence, errors, external, refreshPayments});
+      const body = await postClick(button(tracking, '同步支付与订单'), '/api/collector/collect-now');
+      assert.equal(body.mall_id, mall);
+      assert.equal(body.task_type, 'full_sync');
+      assert.deepEqual(body.stages, ['flow', 'orders']);
+      return;
+    }
     const dates = tracking.getByRole('region', {name: '时间筛选'});
+    await tracking.locator('summary').filter({hasText:'排序与分类'}).click();
     const sort = tracking.getByRole('group', {name: '排序方式'});
     const start = dates.getByLabel('追踪开始日期');
     const end = dates.getByLabel('追踪结束日期');
@@ -615,6 +647,7 @@ async function run() {
     assert.equal(await tracking.locator('.tracking-row').count(), 2);
     await button(tracking, '全部单品').click();
     assert.equal(await tracking.locator('.tracking-row').count(), 22);
+    await tracking.locator('summary').filter({hasText:'排序与分类'}).click();
     const category = tracking.getByLabel('单品类目筛选', {exact:true});
     const categoryGroup = tracking.getByRole('group', {name:'单品类目条件'});
     const visibleIds = () => tracking.locator('.tracking-row').evaluateAll(rows => rows.map(row => row.dataset.spu).sort());
@@ -640,13 +673,13 @@ async function run() {
     await button(categoryGroup, '清空').click();
     assert.equal((await visibleIds()).length, 22);
     console.log('通过：追踪类目多选、反转、移除、先排除后选择、清空及 375px 布局。');
-    await tracking.getByRole('searchbox').fill('6202');
+    await tracking.locator('.tracking-search').getByRole('searchbox').fill('6202');
     assert.equal(await tracking.locator('.tracking-row').count(), 1);
-    await tracking.getByRole('searchbox').fill('17001 SKU-MY-17004');
+    await tracking.locator('.tracking-search').getByRole('searchbox').fill('17001 SKU-MY-17004');
     await tracking.getByText('已识别 2 个批量编码',{exact:true}).waitFor();
     assert.deepEqual(await tracking.locator('.tracking-row').evaluateAll(rows => rows.map(row => row.dataset.spu).sort()),
       ['5101','5104']);
-    await tracking.getByRole('searchbox').fill('');
+    await tracking.locator('.tracking-search').getByRole('searchbox').fill('');
     const pages = tracking.getByLabel('单品追踪每页条数');
     assert.deepEqual(await pages.locator('option').evaluateAll(opts => opts.map(opt => opt.value)), ['20', '50', '100', '200', '0']);
     await pages.selectOption('20');
@@ -663,12 +696,15 @@ async function run() {
     assert.equal((await postClick(button(row('5101'), '取消爆品'), markPath)).tag_mode, 'exclude_hot');
     await tracking.locator('.tracking-rules summary').click();
     await tracking.getByLabel('新品跟踪天数').fill('45');
+    assert.equal(await tracking.getByLabel('已出单活动低库存阈值（件）').inputValue(), '8');
+    await tracking.getByLabel('已出单活动低库存阈值（件）').fill('3');
     const saved = await postClick(button(tracking, '保存规则'), '/api/tracking/settings');
     assert.equal(saved.mall_id, mall);
-    assert.deepEqual(saved.settings, {...settings, new_product_days: 45});
+    assert.deepEqual(saved.settings, {...settings, new_product_days: 45, activity_low_stock_threshold: 3});
     const fullSync = await postClick(button(tracking, '一键全量采集'), '/api/collector/collect-now');
     assert.deepEqual(fullSync, {mall_id: mall, client_id: 'ui', task_type:'full_sync'});
     await button(tracking, '采集中 24%').waitFor();
+    await tracking.locator('summary').filter({hasText:'补采历史订单'}).click();
     assert(await button(tracking, '补采近90天').isDisabled());
     await tracking.locator('[data-task-status="running"]').getByText('订单与出单价', {exact:false}).waitFor();
     control.commands[0].status = 'finished';
@@ -719,6 +755,8 @@ async function run() {
     await button(row('5104'), '全程监控').click();
     await dialog.getByText('首次破零出单', {exact: true}).waitFor();
     await assertChronicle();
+    const fullActivity = dialog.locator('.tracking-sku-list').getByText('活动剩余 6', {exact: true});
+    assert.equal(await fullActivity.evaluate(node => node.classList.contains('tracking-stock-low')), false);
     assert.equal(await button(dialog, '前往单品追踪').count(), 0);
     assert.ok(await dialog.evaluate(root => {
       const editor = root.querySelector('.tracking-mark-editor');
@@ -882,9 +920,9 @@ async function run() {
     const hotStock = stock.locator('[data-guide-key="inventory:5103"]');
     await stock.getByText(/请重载 0.29.0/).waitFor();
     assert.match(await stock.locator('article').first().innerText(), /5103[\s\S]*爆品缺货/);
-    await button(stockType, /店铺可售库存/).click();
+    await button(stockType, /店铺可售 < 10/).click();
     assert.equal(await stock.locator('article').count(), 1);
-    await button(stockType, /活动剩余库存/).click();
+    await button(stockType, /活动剩余 < 8（已出单）/).click();
     await button(stockCategory, '排除 地垫').click();
     assert.equal(await hotStock.count(), 0);
     await button(stockCategory, '排除 毛毯').click();
@@ -934,6 +972,7 @@ async function run() {
     const statusRow = status.locator('[data-spu-id="5103"]');
     await statusRow.waitFor();
     assert.match(await statusRow.innerText(), /爆品 · 自动[\s\S]*店铺低库存/);
+    assert.match(await statusRow.innerText(), /活动剩余库存 < 8/);
     await button(status, /仅看低库存/).click();
     assert.equal(await status.locator('[data-spu-id]').count(), 2);
     await button(status, /仅看爆品/).click();
@@ -957,8 +996,8 @@ async function run() {
       assert.deepEqual(await matte(), []);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), preset + ' 桌面超宽');
       await fullyOpaque(page.locator('.sidebar'));
-      await fullyOpaque(dates);
-      await fullyOpaque(tracking.locator('.tracking-rules'));
+      assert.deepEqual(await surfaceAlpha(dates), [0]);
+      assert.deepEqual(await surfaceAlpha(tracking.locator('.tracking-rules')), [0]);
       assert.deepEqual(await surfaceAlpha(tracking.locator('.tracking-list, .tracking-metrics')), [0, 0]);
       await tracking.locator('.tracking-metrics').evaluate(el => el.scrollIntoView({block: 'start'}));
       await page.mouse.move(15, 15);

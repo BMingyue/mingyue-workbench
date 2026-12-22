@@ -5,11 +5,13 @@ import hashlib
 import json
 import re
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import activity_jobs
 import collector
+import dashboard_cache
 import price_review
 import product_rules
 import product_tracking
@@ -27,6 +29,7 @@ BOOST_LABELS = {"enabled": "加速中", "eligible": "待开启", "max_eligible":
                 "disabled": "未开启", "unknown": "待确认"}
 BOOST_SWITCH_LABELS = {"enabled": "已开启", "disabled": "未开启", "unknown": "待确认"}
 ACTIVITY_LABELS = {"active": "活动中", "scheduled": "待生效", "exit_review": "退出审核中",
+                   "sold_out": "活动库存已售罄",
                    "ended": "已结束", "cancelled": "已退出", "unknown": "状态待确认"}
 CURRENT_ACTIVITY_STATES = {"active", "scheduled", "exit_review"}
 DUAL_BOOST_MAX_SPREAD_CENTS = 250
@@ -52,8 +55,9 @@ def _time(value):
 class RefreshWindow:
     """Stop reusing an unchanged dashboard before any time-based status can change."""
 
-    def __init__(self, now):
+    def __init__(self, now, views=None):
         self.now = now
+        self.views = views
         # All patrol slots and the Beijing date change on the hour.
         next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
         self.until = min(now + timedelta(seconds=60), next_hour)
@@ -116,6 +120,12 @@ def sale_state(row, scope):
     return "unknown"
 
 
+def _parse_stock_count(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,8}", value):
+        value = int(value)
+    return value if type(value) is int and 0 <= value <= 10_000_000 else None
+
+
 def activity_state(row, now=None):
     now = now or datetime.now(timezone.utc)
     if str(row.get("cancelReviewStatus")) == "3" or row.get("statusKey") in {"cancelled", "rejected", "exited"}:
@@ -123,15 +133,16 @@ def activity_state(row, now=None):
     end = _time(row.get("sessionEndTime"))
     if end and end < now:
         return "ended"
-    if str(row.get("cancelReviewStatus")) == "1" or row.get("statusKey") == "exit_review":
-        return "exit_review"
+    status = row.get("statusKey")
+    session = str(row.get("sessionStatus"))
+    exit_review = str(row.get("cancelReviewStatus")) == "1" or status == "exit_review"
     start = _time(row.get("sessionStartTime"))
-    if start and start > now:
-        return "scheduled"
-    if str(row.get("sessionStatus")) == "1" or row.get("statusKey") == "scheduled":
-        return "scheduled"
-    if str(row.get("sessionStatus")) == "2" or row.get("statusKey") == "active":
-        return "active"
+    if (start and start > now) or session == "1" or status == "scheduled":
+        return "exit_review" if exit_review else "scheduled"
+    if exit_review or session == "2" or status == "active":
+        if _parse_stock_count(row.get("remainingStock")) == 0:
+            return "sold_out"
+        return "exit_review" if exit_review else "active"
     return "unknown"
 
 
@@ -403,8 +414,9 @@ def _evaluate_strategy(item, preset, declared, lines, enrolled_prices, rules_val
     min_activity = min(observed_activity, default=None)
     valid_declared = bool(declared) and len(observed_declared) == len(declared)
     enrolled = item["activityStatus"] == "enrolled"
+    has_live = item.get("hasLiveActivity", enrolled)
     boost, _ = resolve_effective_accelerator(item)
-    boosted = enrolled and boost == "enabled"
+    boosted = enrolled and has_live and boost == "enabled"
     at_standard = rules_valid and valid_declared and all(
         price >= activity for price, (_, activity) in zip(declared, lines))
     qualifying_extra = []
@@ -617,15 +629,31 @@ def _product_age(item, active_skus, created, activity_dates, today):
 
 
 def _remaining_stock(activity):
-    if activity["status"] != "active":
+    if activity["status"] not in {"active", "sold_out"}:
         return None
-    value = activity.get("remainingStock")
-    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,8}", value):
-        value = int(value)
-    return value if type(value) is int and 0 <= value <= 10_000_000 else None
+    return _parse_stock_count(activity.get("remainingStock"))
 
 
-def _stock_summary(skus, threshold):
+def _low_activity_stock_entry(activities, activity_threshold):
+    candidates = []
+    for activity in activities:
+        remaining = _remaining_stock(activity)
+        if remaining is None:
+            continue
+        initial = _parse_stock_count(activity.get("activityStock"))
+        if remaining == 0 or (remaining < activity_threshold and (initial is None or remaining < initial)):
+            candidates.append({
+                "remainingStock": remaining,
+                "activityStock": initial,
+                "activityName": (activity.get("activityName") or activity.get("activityTypeName")
+                                 or activity.get("enrollId") or ""),
+            })
+    return min(candidates, default=None, key=lambda row: (
+        row["remainingStock"], row["activityStock"] if row["activityStock"] is not None else float("inf")))
+
+
+def _stock_summary(skus, threshold, activity_threshold=None):
+    activity_threshold = threshold if activity_threshold is None else activity_threshold
     observed = []
     warehouse, activity = [], []
     for sku in skus:
@@ -635,16 +663,28 @@ def _stock_summary(skus, threshold):
             observed.append(available)
             if available < threshold:
                 warehouse.append({**identity, "availableStock": available, "stockSource": sku["stockSource"]})
-        remaining = sku["activeRemainingStock"]
-        if remaining is not None and remaining < threshold:
-            activity.append({**identity, "remainingStock": remaining})
+        activities = sku.get("activities")
+        if isinstance(activities, list):
+            entry = _low_activity_stock_entry(activities, activity_threshold)
+            if entry:
+                row = {**identity, "remainingStock": entry["remainingStock"]}
+                if entry["activityStock"] is not None:
+                    row["activityStock"] = entry["activityStock"]
+                if entry["activityName"]:
+                    row["activityName"] = entry["activityName"]
+                activity.append(row)
+        else:
+            remaining = _parse_stock_count(sku.get("activeRemainingStock"))
+            if remaining is not None and remaining < activity_threshold:
+                activity.append({**identity, "remainingStock": remaining})
     warehouse.sort(key=lambda row: (row["availableStock"], row["skuId"]))
     activity.sort(key=lambda row: (row["remainingStock"], row["skuId"]))
     return {"minAvailableStock": min(observed, default=None),
             "totalAvailableStock": sum(observed) if observed and len(observed) == len(skus) else None,
             "stockObservedSkuCount": len(observed), "stockMissingSkuCount": len(skus) - len(observed),
             "lowStockSkus": warehouse, "lowActivityStockSkus": activity,
-            "hasLowStock": bool(warehouse), "hasLowActivityStock": bool(activity), "stockThreshold": threshold}
+            "hasLowStock": bool(warehouse), "hasLowActivityStock": bool(activity),
+            "stockThreshold": threshold, "activityStockThreshold": activity_threshold}
 
 
 def _first_https_image(images):
@@ -660,6 +700,31 @@ def _first_https_image(images):
     return []
 
 
+def dashboard_view(connect, mall, now, refresh, *, encoded=False):
+    """Share catalog computation, keeping mutable dictionaries private to each reader."""
+    if refresh is None or refresh.views is None:
+        return state(connect, mall, now=now, refresh=refresh)
+    views = refresh.views
+    with connect() as db:
+        if not db.in_transaction:
+            db.execute("BEGIN")
+        version = dashboard_cache.revision(db, mall, dashboard_cache.PRODUCT_DATASETS)
+        key = (views.identity, mall, "catalog", version)
+        local = None
+
+        def build():
+            nonlocal local
+            window = RefreshWindow(now, views)
+            local = state(lambda: nullcontext(db), mall, now=now, refresh=window)
+            return dashboard_cache.Entry(views.encode(local), now, window.until)
+
+        entry = views.cache.get(key, build, now)
+        refresh.until = min(refresh.until, entry.until)
+        if encoded:
+            return entry.value
+        return local if local is not None else json.loads(entry.value)
+
+
 def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, refresh=None):
     mall = str(mall_id or "").strip()
     if not re.fullmatch(r"\d{1,40}", mall):
@@ -669,7 +734,9 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
     with connect() as db:
         if not db.in_transaction:
             db.execute("BEGIN")
-        threshold = product_tracking.get_settings(db, mall)["low_stock_threshold"]
+        settings = product_tracking.get_settings(db, mall)
+        threshold = settings["low_stock_threshold"]
+        activity_threshold = settings["activity_low_stock_threshold"]
         category_config = product_rules.load(db, mall)
         presets = price_review.ProductPresets(price_review.effective_presets(db, mall), category_config["rules"])
         product_scope = snapshot_scope(db, "products", mall)
@@ -689,7 +756,12 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
         if spu_id is not None:
             history_query += " AND CAST(json_extract(payload,'$.spuId') AS TEXT)=?"
             history_params.append(spu_id)
-        activity_dates = _activity_history_dates(db, history_query, history_params)
+        views = refresh.views if refresh is not None else None
+        if views and spu_id is None:
+            activity_dates = views.aggregate(db, mall, "activities", None,
+                                             lambda: _activity_history_dates(db, history_query, history_params))
+        else:
+            activity_dates = _activity_history_dates(db, history_query, history_params)
         boosts = list(_rows(db, "accelerators", mall, spu_id))
         if refresh is not None:
             refresh.observe_catalog(current, activities, boosts, product_scope, activity_scope)
@@ -853,22 +925,42 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
             trash.append(rejected)
             continue
         linked = [a for sku in active_skus for a in sku["activities"]]
+        live_activities = [a for a in linked if a["status"] in {"active", "exit_review"}]
+        sold_out_activities = [a for a in linked if a["status"] == "sold_out"]
+        scheduled_activities = [a for a in linked if a["status"] == "scheduled"]
         current_activities = [a for a in linked if a["status"] in CURRENT_ACTIVITY_STATES]
+        item["hasLiveActivity"] = bool(live_activities)
+        item["activitySoldOut"] = bool(sold_out_activities and not live_activities)
+        item["soldOutActivityNames"] = sorted({
+            a.get("activityName") or a.get("activityTypeName") or a["enrollId"] for a in sold_out_activities
+        })
+        item["activityOnlyScheduled"] = bool(scheduled_activities and not live_activities)
         item["activityNames"] = sorted({a.get("activityName") or a.get("activityTypeName") or a["enrollId"] for a in current_activities})
         item["activityFreshness"] = freshness(activity_scope["captured"] if activity_scope else "", now)
         item["activityCoverage"] = {"complete": activity_complete,
                                     "fresh": not item["activityFreshness"]["stale"],
                                     "scope": activity_meta.get("enrollment_scope", "all") if activity_scope else "",
                                     "sourceTotal": activity_scope["source_total"] if activity_scope else None}
+        stale = item["activityFreshness"]["stale"]
         item["activityStatus"] = ("enrolled" if current_activities else
-                                  "none" if activity_complete and not item["activityFreshness"]["stale"]
+                                  "none" if activity_complete and not stale
                                   and not any(a["status"] == "unknown" for a in linked) else "unknown")
         if item["activityStatus"] == "enrolled":
-            item["activityStatusLabel"] = "已报名（快照较旧）" if item["activityFreshness"]["stale"] else "已报名"
+            if item["activitySoldOut"]:
+                label = "当期活动已售罄（快照较旧）" if stale else "当期活动已售罄（仅待生效）"
+            elif stale:
+                label = "已报名（快照较旧）"
+            else:
+                label = "已报名（待生效）" if item["activityOnlyScheduled"] else "已报名"
+        elif item["activityStatus"] == "none":
+            label = "活动库存已售罄（无生效活动）" if item["activitySoldOut"] else "当前无生效活动"
+        elif stale:
+            label = "活动记录待更新"
+        elif not activity_complete:
+            label = "活动记录未确认全量"
         else:
-            item["activityStatusLabel"] = ("当前无生效活动" if item["activityStatus"] == "none" else
-                                           "活动记录待更新" if item["activityFreshness"]["stale"] else
-                                           "活动状态待确认" if activity_complete else "活动记录未确认全量")
+            label = "活动库存已售罄（待确认）" if item["activitySoldOut"] else "活动状态待确认"
+        item["activityStatusLabel"] = label
         item["accelerators"] = by_spu_boost.get(item["spuId"], [])
         statuses = {b.get("status") for b in item["accelerators"] if not b["freshness"]["stale"]}
         item["acceleratorStatus"] = next(iter(statuses)) if len(statuses) == 1 else "unknown"
@@ -923,7 +1015,7 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
         if attention["status"] == "attention":
             item["tags"].append("商品流量待关注")
         item["freshness"] = freshness(captured, now)
-        item.update(_stock_summary(active_skus, threshold))
+        item.update(_stock_summary(active_skus, threshold, activity_threshold))
         active.append(item)
     active.sort(key=lambda item: item["spuId"])
     trash.sort(key=lambda item: item["spuId"])
@@ -941,7 +1033,7 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
     fresh_accelerators = sum(p["acceleratorStatus"] != "unknown" and not p.get("acceleratorFromStale") for p in active)
     if include_tracking and active:
         with connect() as db:
-            badges = product_tracking.lightweight_badges(db, mall, active, now)
+            badges = product_tracking.lightweight_badges(db, mall, active, now, views=views)
         for item in active:
             item.update(badges[item["spuId"]])
     observed_skus = sum(p["stockObservedSkuCount"] for p in active)
@@ -949,6 +1041,7 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
     return {
         "success": True, "mallId": mall, "generatedAt": now.isoformat(),
         "products": active, "trash": trash, "pending": pending, "categoryConfig": category_config,
+        "stockThreshold": threshold, "activityStockThreshold": activity_threshold,
         "stockCoverage": {"observedSkus": observed_skus, "missingSkus": missing_skus, "totalSkus": observed_skus + missing_skus},
         "priceSummary": {**{tier: price_tiers[tier] for tier in PRICE_TIER_LABELS},
                          "needsPriceAdjustment": sum(p["needsPriceAdjustment"] for p in active),

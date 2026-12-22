@@ -44,6 +44,12 @@ export function useCollectorPoll(
   return load;
 }
 
+export class DashboardHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 // Keep only the marker associated with the state currently displayed by this view.
 export async function readDashboard<T>(path: string, revision: string, signal: AbortSignal) {
   const response = await fetch(path, {
@@ -52,7 +58,11 @@ export async function readDashboard<T>(path: string, revision: string, signal: A
     headers: {'X-Workbench-Revision': revision || 'initial'},
   });
   if (response.status === 204 && revision) return {revision, data: null};
-  const data = await response.json() as T & {error?: string};
-  if (!response.ok) throw Error(data.error || '读取失败');
+  if (!response.ok) {
+    // Proxies may return an empty or plain-text 503 instead of JSON.
+    const failure = await response.json().catch(() => null) as {error?: string} | null;
+    throw new DashboardHttpError(response.status, failure?.error || '读取失败');
+  }
+  const data = await response.json() as T;
   return {revision: response.headers.get('X-Workbench-Revision') || '', data};
 }

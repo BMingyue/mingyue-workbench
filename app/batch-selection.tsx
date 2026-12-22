@@ -135,38 +135,47 @@ function BatchSelectionToolsContent<T>({selection, total, label, copyFields, col
   function jumpToPage() {
     if (jump.current?.reportValidity()) selection.setPage(jump.current.valueAsNumber);
   }
-  return <fieldset className="batch-selection" aria-label={label + '批量选择'}>
+  return <fieldset className={count ? 'batch-selection' : 'batch-selection is-idle'} aria-label={label + '批量选择'}>
     <div className="batch-selection-actions">
       <strong>已选 {count} / {total} 条</strong>
-      <Button variant="outline" disabled={!total} onClick={selection.selectAll}>全选当前筛选（{total}）</Button>
-      <Button variant="outline" disabled={!total} onClick={selection.invertSelection}
-        title="反转当前筛选下所有页的勾选状态">反选当前筛选</Button>
-      <Button variant="outline" disabled={!count} onClick={selection.clear}>清空选择</Button>
-      {copyFields.map(field => {
-        const values = fieldValues(selection.selectedRows, field);
-        const isCopied = copied?.key === field.label;
-        return <Button key={field.label} variant="outline" disabled={!count || !values.length}
-          data-copied={isCopied ? 'true' : undefined}
-          onClick={() => copy(field.label, values.join('\n'), ' ' + values.length + ' 个 ' + field.label + '，每行一个，已去重', {field: field.label})}>
-          {isCopied && <Check size={14} className="batch-copy-check" aria-hidden="true" />}复制所选 {field.label}
-        </Button>;
-      })}
-      <Button variant="outline" disabled={!count} onClick={() => setPreview({})}>查看所选（{count}）</Button>
-      <Button variant={selection.onlySelected ? 'default' : 'outline'} disabled={!count} onClick={selection.toggleView}>{selection.onlySelected ? '显示全部筛选结果' : '仅看所选'}</Button>
+      {total > 0 && <>
+        <Button variant="outline" onClick={selection.selectAll}>全选当前筛选（{total}）</Button>
+        <Button variant="outline" onClick={selection.invertSelection}
+          title="反转当前筛选下所有页的勾选状态">反选当前筛选</Button>
+      </>}
+      {count > 0 && <>
+        <Button variant="outline" onClick={selection.clear}>清空选择</Button>
+        {copyFields.map(field => {
+          const values = fieldValues(selection.selectedRows, field);
+          const isCopied = copied?.key === field.label;
+          return <Button key={field.label} variant="outline" disabled={!count || !values.length}
+            data-copied={isCopied ? 'true' : undefined}
+            onClick={() => copy(field.label, values.join('\n'), ' ' + values.length + ' 个 ' + field.label + '，每行一个，已去重', {field: field.label})}>
+            {isCopied && <Check size={14} className="batch-copy-check" aria-hidden="true" />}复制所选 {field.label}
+          </Button>;
+        })}
+        <Button variant="outline" disabled={!count} onClick={() => setPreview({})}>查看所选（{count}）</Button>
+        <Button variant={selection.onlySelected ? 'default' : 'outline'} disabled={!count} onClick={selection.toggleView}>
+          {selection.onlySelected ? '显示全部筛选结果' : '仅看所选'}
+        </Button>
+      </>}
+      {!count && total > 0 && <small>勾选后可复制、预览所选</small>}
     </div>
     {total > 0 && <div className="batch-pagination-bar">
       <select aria-label={label + '每页条数'} value={pageSize} onChange={event => selection.setPageSize(Number(event.target.value))}>
         {pageSizes.map(size => <option key={size} value={size}>{size ? size + ' 条/页' : '全部（不分页）'}</option>)}
       </select>
-      <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => selection.setPage(page - 1)}>上一页</Button>
-      <select aria-label={label + '页码筛选'} value={page} onChange={event => selection.setPage(Number(event.target.value))}>
-        {pageOptions.map(number => {
-          const start = pageSize ? (number - 1) * pageSize + 1 : 1;
-          const end = pageSize ? Math.min(number * pageSize, totalVisible) : totalVisible;
-          return <option key={number} value={number}>{`第 ${number} / ${pageCount} 页（${start}–${end}）`}</option>;
-        })}
-      </select>
-      <Button variant="outline" size="sm" disabled={page >= pageCount} onClick={() => selection.setPage(page + 1)}>下一页</Button>
+      {pageCount > 1 && <>
+        <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => selection.setPage(page - 1)}>上一页</Button>
+        <select aria-label={label + '页码筛选'} value={page} onChange={event => selection.setPage(Number(event.target.value))}>
+          {pageOptions.map(number => {
+            const start = pageSize ? (number - 1) * pageSize + 1 : 1;
+            const end = pageSize ? Math.min(number * pageSize, totalVisible) : totalVisible;
+            return <option key={number} value={number}>{`第 ${number} / ${pageCount} 页（${start}–${end}）`}</option>;
+          })}
+        </select>
+        <Button variant="outline" size="sm" disabled={page >= pageCount} onClick={() => selection.setPage(page + 1)}>下一页</Button>
+      </>}
       {pageCount > 200 && <>
         <input key={page} ref={jump} type="number" min={1} max={pageCount} required defaultValue={page} aria-label={label + '跳转页码'}
           onKeyDown={event => {if (event.key === 'Enter') {event.preventDefault(); jumpToPage();}}}/>

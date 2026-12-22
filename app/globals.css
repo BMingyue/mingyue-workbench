@@ -2594,21 +2594,6 @@ main.is-studio-page footer {
   justify-content: center;
 }
 
-.patrol-toast-dialog {
-  position: fixed;
-  right: 22px;
-  bottom: 22px;
-  z-index: 80;
-  width: min(410px, calc(100vw - 40px));
-  padding: 18px 20px;
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid rgba(70, 98, 214, 0.24);
-  box-shadow: 0 24px 56px -14px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  color: #1e293b;
-  animation: toastSlideUp 0.32s var(--ease-atelier) both;
-}
-
 .patrol-chip-btn {
   height: 32px;
   padding: 0 12px;
