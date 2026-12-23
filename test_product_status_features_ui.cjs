@@ -91,10 +91,18 @@ const smartProducts = [
   ]),
   tierProduct(44109, '2026-11-25', 'activity_eligible', 61009, [[71016, 'S', 29, 30, 18]], {needsPriceAdjustment: false}),
   tierProduct(44110, '2026-11-25', 'activity_eligible', 61004, [[71017, 'XL', 38, 30, 18]]),
-  tierProduct(44111, '2026-11-25', 'dual_boost_active', 61011, [[71018, 'L', 23, 30, 18]], {priceTargetTier:'skip'}),
+  tierProduct(44111, '2026-11-25', 'dual_boost_active', 61011, [[71018, 'L', 23, 30, 18]], {
+    priceTargetTier:'skip', activityStatus:'enrolled', activityStatusLabel:'已报名',
+  }),
   tierProduct(44112, '2026-11-25', 'long_term_boost_exempt', 61012, [[71019, 'M', 22, 30, 18]], {
     priceTargetTier:'skip', longTermBoost:true, acceleratorMode:'long_term',
     acceleratorSwitchStatus:'enabled', acceleratorSwitchStatusLabel:'流量长期加速中',
+  }),
+  tierProduct(44113, '2026-11-25', 'activity_eligible', 61013, [[71020, 'L', 30, 30, 18]], {
+    activityStatus:'enrolled', activityStatusLabel:'已报名', needsPriceAdjustment:false,
+  }),
+  tierProduct(44114, '2026-11-25', 'bare_only', 61014, [[71022, 'M', 28, 30, 18]], {
+    needsPriceAdjustment:false, priceTargetTier:'skip', strategy:{eligibleForActivity:true, matchedActivityTier:'利润期'},
   }),
 ];
 const bulkProducts = Array.from({length: 35}, (_, index) => tierProduct(
@@ -783,38 +791,36 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   const chip = label => prices.getByRole('button', {name: new RegExp('^' + label + '（\\d+个）$')});
   const result = page.getByLabel('类目筛选结果', {exact: true});
   const count = size => result.getByText(new RegExp('符合筛选 ' + size + ' /')).waitFor();
+  const visibleSpus = () => page.locator('tr[data-spu-id]').evaluateAll(rows => rows.map(row => row.dataset.spuId));
   const min = prices.getByLabel('最低申报价');
   const max = prices.getByLabel('最高申报价');
-  await chip('价格待采集').waitFor();
-  assert.equal(await chip('可报活动').textContent(), '可报活动（4个）');
-  assert.equal(await chip('待降价对齐').textContent(), '待降价对齐（5个）');
-  await count(12);
-  assert.equal(await chip('双扶持运行中').textContent(), '双扶持运行中（1个）');
-  await chip('双扶持运行中').click();
-  await count(1);
-  await page.locator('tr[data-spu-id="44111"] .tag.green').getByText('双扶持运行中', {exact:true}).waitFor();
-  await chip('双扶持运行中').click();
-  assert.equal(await chip('流量长期加速·已豁免').textContent(), '流量长期加速·已豁免（1个）');
-  await chip('流量长期加速·已豁免').click();
-  await count(1);
-  await page.locator('tr[data-spu-id="44112"] .tag.green').getByText('流量长期加速·已豁免', {exact:true}).waitFor();
+  await count(14);
+  assert.deepEqual(await prices.locator('button.site-join-chip').allTextContents(), [
+    '未调价（5个）', '调价后·可报活动（2个）', '调价后·仅裸跑（1个）',
+  ]);
+  await page.locator('tr[data-spu-id="44111"] .tag.green').getByText('双扶持运行中', {exact: true}).waitFor();
+  await page.locator('tr[data-spu-id="44112"] .tag.green').getByText('流量长期加速·已豁免', {exact: true}).waitFor();
   assert.equal(await page.locator('tr[data-spu-id="44112"]').getByText('待降价对齐').count(), 0);
-  await chip('流量长期加速·已豁免').click();
 
-  await chip('待降价对齐').click();
+  await chip('未调价').click();
   await count(5);
-  assert.equal(await page.locator('tr[data-spu-id="44112"]').count(), 0);
-  await chip('混合档·需统一裸跑').click();
+  assert.deepEqual(await visibleSpus(), ['44101', '44102', '44107', '44108', '44110']);
+  // Single-select switch directly to 调价后·可报活动; excludes enrolled 44113 & dual-boost 44111 & long-term 44112, includes extra tier 44114.
+  await chip('调价后·可报活动').click();
   await count(2);
-  await chip('可报活动').click();
+  assert.equal(await chip('未调价').getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(await visibleSpus(), ['44109', '44114']);
+  await chip('调价后·仅裸跑').click();
+  await count(1);
+  assert.deepEqual(await visibleSpus(), ['44103']);
+  await chip('未调价').click();
   await count(5);
   await page.getByLabel('选择商品状态 SPU 44101').check();
   await min.fill('108');
   await max.fill('109');
   await count(2);
   assert.equal(await page.getByLabel('选择商品状态 SPU 44101').isChecked(), false);
-  assert.equal(await chip('待降价对齐').textContent(), '待降价对齐（2个）');
-  assert.equal(await chip('价格待采集').count(), 0);
+  assert.equal(await chip('未调价').textContent(), '未调价（2个）');
   const mixed = page.locator('tr[data-spu-id="44102"]');
   await mixed.getByText('申报价：¥56.00 ～ ¥125.00 · 待降价对齐').waitFor();
   await mixed.getByText('3 个规格 · 展开').click();
@@ -825,31 +831,29 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   await prices.getByRole('alert').getByText('最低申报价不能高于最高申报价。').waitFor();
   await count(0);
   await prices.getByRole('button', {name: '清空价格'}).click();
-  await count(12);
+  await count(14);
   assert.equal(await min.inputValue(), '');
   assert.equal(await max.inputValue(), '');
-  assert.equal(await chip('待降价对齐').getAttribute('aria-pressed'), 'false');
-  await chip('价格待采集').click();
-  await count(1);
+  assert.equal(await chip('未调价').getAttribute('aria-pressed'), 'false');
+  await chip('调价后·可报活动').click();
+  await count(2);
   const time = page.getByRole('group', {name: '加站时间筛选'});
   await time.getByRole('button', {name: '2026-11-28（2个）', exact: true}).click();
   await count(0);
-  assert.equal(await chip('价格待采集').textContent(), '价格待采集（0个）');
+  assert.equal(await chip('调价后·可报活动').textContent(), '调价后·可报活动（0个）');
   await page.getByRole('button', {name: '清除筛选', exact: true}).click();
-  await count(12);
+  await count(14);
+  await page.locator('tr[data-spu-id="44104"]').getByText('整款跳过，待人工处理', {exact: true}).waitFor();
 
-  await chip('含低于裸跑价').click();
-  await count(1);
-  await page.getByText('整款跳过，待人工处理', {exact: true}).waitFor();
   await page.getByRole('button', {name: '垃圾堆 · 不在售 1', exact: true}).click();
   assert.equal(await prices.count(), 0);
-  await page.getByRole('button', {name: '在售 12', exact: true}).click();
-  await count(12);
-  await chip('可报活动').click();
-  await count(4);
+  await page.getByRole('button', {name: '在售 14', exact: true}).click();
+  await count(14);
+  await chip('调价后·可报活动').click();
+  await count(2);
   await shop.selectOption('222');
   await count(1);
-  assert.equal(await chip('可报活动').getAttribute('aria-pressed'), 'false');
+  assert.equal(await chip('调价后·可报活动').getAttribute('aria-pressed'), 'false');
   assert.deepEqual(errors, []);
   assert.deepEqual(writes, []);
 });
@@ -857,7 +861,7 @@ test('price tiers, alignment and overlapping ranges combine with other product f
 test('smart export only lowers SKU and SKC prices, and omits entire below-bare products and conflicts', async t => {
   const {page, writes, errors} = await openPage(t);
   await page.getByLabel('商品状态店铺', {exact: true}).selectOption('444');
-  await page.getByRole('button', {name: '智能生成调价表格（当前筛选 12 个 SPU）', exact: true}).click();
+  await page.getByRole('button', {name: '智能生成调价表格（当前筛选 14 个 SPU）', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '智能生成调价表格', exact: true});
   const smart = dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true});
   const preview = dialog.getByLabel('调价明细表');
@@ -894,10 +898,11 @@ test('smart export only lowers SKU and SKC prices, and omits entire below-bare p
   }
   await dialog.getByText(/无需调价（已对齐标准价）/).click();
   await dialog.getByText('SPU 44101 · 71002', {exact: true}).waitFor();
-  await dialog.getByText('待核对 · 已跳过（3 行）', {exact: true}).click();
+  await dialog.getByText('待核对 · 已跳过（4 行）', {exact: true}).click();
   await dialog.getByText(/SPU 44105 · 71009 · .*没有价格预设/).waitFor();
   await dialog.getByText(/SPU 44106 · 71010 · .*未采集申报价/).waitFor();
   await dialog.getByText(/SPU 44109 · 71016 · .*无法核对/).waitFor();
+  await dialog.getByText(/SPU 44114 · 71022/).waitFor();
   await dialog.getByText('双扶持运行中 · 已跳过（1 行）', {exact: true}).click();
   await dialog.getByText(/SPU 44111 · 71018 · .*双扶持运行中/).waitFor();
   await dialog.getByRole('radio', {name: '统一一口价', exact: true}).check();
@@ -917,7 +922,7 @@ test('smart export only lowers SKU and SKC prices, and omits entire below-bare p
   await preview.getByText('30.00 ～ 38.00', {exact: true}).waitFor();
   await dialog.getByText('流量长期加速中 · 已豁免跳过（1 行）', {exact: true}).click();
   await dialog.getByText(/SPU 44112 · 61012 · .*流量长期加速中/).waitFor();
-  await dialog.getByText('待核对 · 已跳过（5 行）', {exact: true}).click();
+  await dialog.getByText('待核对 · 已跳过（6 行）', {exact: true}).click();
   await dialog.getByText(/SPU 44101 · 61001 · .*目标价冲突.*改选非服饰/).waitFor();
   await dialog.getByText(/SPU 44102 · 61002 · .*目标价冲突.*改选非服饰/).waitFor();
   await dialog.getByText('含低于裸跑价 · 整款跳过（1 行）', {exact: true}).click();

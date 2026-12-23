@@ -30,7 +30,20 @@ const friendlySyncText=(value:any)=>String(value||'')
  .replace(/本地同步未完成，数据保留待补传：\s*/g,'数据已安全暂存扩展中，待自动补传（')
  .replace(/(数据已安全暂存扩展中，待自动补传（[^）]+)$/,'$1）');
 const money=(value:any,currency='CNY')=>value==null||value===''?'待采集':(currency==='CNY'?'¥':currency==='USD'?'$':currency+' ')+Number(value).toFixed(2);
-const priceTiers=Object.keys(priceTierLabels) as PriceTier[];
+const priceWorkBuckets=[
+ {id:'unadjusted',label:'未调价'},
+ {id:'ready_activity',label:'调价后·可报活动'},
+ {id:'ready_bare',label:'调价后·仅裸跑'},
+] as const;
+type PriceWorkBucket=typeof priceWorkBuckets[number]['id'];
+function priceWorkBucketOf(row:Row):PriceWorkBucket|null{
+ if(row.longTermBoost===true||row.priceTier==='long_term_boost_exempt'||row.priceTier==='dual_boost_active')return null;
+ if(row.activityStatus==='enrolled')return null;
+ if(row.needsPriceAdjustment===true)return 'unadjusted';
+ if(row.priceTier==='activity_eligible'||row.strategy?.eligibleForActivity===true)return 'ready_activity';
+ if(row.priceTier==='bare_only'||row.priceTier==='mixed_to_bare')return 'ready_bare';
+ return null;
+}
 function declaredPriceRange(row:Row){
  if(row.minDeclaredPrice==null||row.maxDeclaredPrice==null)return '待采集';
  const low=money(row.minDeclaredPrice);
@@ -120,8 +133,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
  const [showSingleDateNodes,setShowSingleDateNodes]=useState(false);
  const [orderFilter,setOrderFilter]=useState(defaultOrderFilter);
  const orders=useMemo(()=>orderRange(orderFilter),[orderFilter]);
- const [selectedPriceTiers,setSelectedPriceTiers]=useState<PriceTier[]>([]);
- const [needsAdjustment,setNeedsAdjustment]=useState(false);
+ const [priceBucket,setPriceBucket]=useState<PriceWorkBucket|''>('');
  const [minPrice,setMinPrice]=useState(''),[maxPrice,setMaxPrice]=useState('');
  const [priceScope,setPriceScope]=useState<{mall:string; filtered:PriceAdjustmentProduct[]; selected:PriceAdjustmentProduct[]}|null>(null);
  const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
@@ -165,7 +177,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
  useEffect(()=>{setMessage('');setEditingRules(false);setEditingProduct(null);setPriceScope(null)},[mode]);
  const clearJoinFilters=useCallback(()=>{setJoinDates([]);setJoinStart('');setJoinEnd('')},[]);
  const clearPriceFilters=useCallback(()=>{
-  setSelectedPriceTiers([]);setNeedsAdjustment(false);setMinPrice('');setMaxPrice('');
+  setPriceBucket('');setMinPrice('');setMaxPrice('');
  },[]);
  useEffect(()=>{
   setCategory(allCategories);setPlatformCategory(allCategories);setBatchCategory('');
@@ -238,29 +250,24 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
  const invalidPriceFormat=[minPrice,maxPrice].some(value=>
   value.trim()!==''&&(!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())||!Number.isFinite(Number(value))));
  const invalidPriceOrder=low!==null&&high!==null&&low>high;
- const priceFilterActive=Boolean(minPrice||maxPrice||selectedPriceTiers.length||needsAdjustment);
- const {rows,priceTierCounts,needsAdjustmentCount}=useMemo(()=>{
-  const priceTierCounts=new Map<PriceTier,number>();
-  let needsAdjustmentCount=0;
-  if(pool!=='on_sale')return {rows:joinCandidates,priceTierCounts,needsAdjustmentCount};
+ const priceFilterActive=Boolean(minPrice||maxPrice||priceBucket);
+ const {rows,priceBucketCounts}=useMemo(()=>{
+  const priceBucketCounts:Record<PriceWorkBucket,number>={unadjusted:0,ready_activity:0,ready_bare:0};
+  if(pool!=='on_sale')return {rows:joinCandidates,priceBucketCounts};
   const rows:Row[]=[];
   if(!invalidPriceFormat&&!invalidPriceOrder)for(const row of joinCandidates){
    if((low!==null||high!==null)&&(row.minDeclaredPrice==null||row.maxDeclaredPrice==null
       ||(low!==null&&row.maxDeclaredPrice<low)||(high!==null&&row.minDeclaredPrice>high)))continue;
-   const tier=(row.longTermBoost===true?'long_term_boost_exempt':row.priceTier) as PriceTier;
-   const matchesTier=!selectedPriceTiers.length||selectedPriceTiers.includes(tier);
-   const shouldAdjust=row.needsPriceAdjustment===true&&row.longTermBoost!==true&&tier!=='long_term_boost_exempt';
-   const matchesAdjustment=!needsAdjustment||shouldAdjust;
-   if(matchesAdjustment)priceTierCounts.set(tier,(priceTierCounts.get(tier)||0)+1);
-   if(matchesTier&&shouldAdjust)needsAdjustmentCount++;
-   if(matchesTier&&matchesAdjustment)rows.push(row);
+   const bucket=priceWorkBucketOf(row);
+   if(bucket)priceBucketCounts[bucket]++;
+   if(!priceBucket||bucket===priceBucket)rows.push(row);
   }
-  return {rows,priceTierCounts,needsAdjustmentCount};
- },[joinCandidates,pool,low,high,invalidPriceFormat,invalidPriceOrder,selectedPriceTiers,needsAdjustment]);
+  return {rows,priceBucketCounts};
+ },[joinCandidates,pool,low,high,invalidPriceFormat,invalidPriceOrder,priceBucket]);
  const toggleJoinDate=(date:string)=>setJoinDates(dates=>dates.includes(date)?dates.filter(value=>value!==date):[...dates,date].sort());
- const togglePriceTier=(tier:PriceTier)=>setSelectedPriceTiers(tiers=>tiers.includes(tier)?tiers.filter(value=>value!==tier):[...tiers,tier]);
+ const togglePriceBucket=(bucket:PriceWorkBucket)=>setPriceBucket(current=>current===bucket?'':bucket);
  const batch=useBatchSelection(rows,JSON.stringify([mall,pool,trashFilter,category,platformCategory,orderFilter,query,activity,boost,
-  joinDates,joinStart,joinEnd,selectedPriceTiers,needsAdjustment,minPrice,maxPrice,onlyHot,onlyLowStock]),row=>String(row.spuId));
+  joinDates,joinStart,joinEnd,priceBucket,minPrice,maxPrice,onlyHot,onlyLowStock]),row=>String(row.spuId));
  const selected=batch.selectedRows.map(row=>String(row.spuId));
  const trafficEntry=useTrafficAcceleratorEntry(!showSync&&pool==='on_sale'&&data?.mallId===mall?mall:'',
   selected.length?selected:rows.filter(row=>row.activityStatus==='enrolled'&&row.acceleratorSwitchStatus!=='enabled')
@@ -489,13 +496,12 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
     {missingJoins>0&&<small className="panelnote product-filter-hint">{missingJoins} 个商品加站时间待采集，可在「采集状态」更新加速器状态补采。</small>}
    </fieldset>
    <fieldset className="site-join-filter" aria-label="价格筛选">
-    <legend>价格筛选 · 整款活动/裸跑档位与价格区间</legend>
+    <legend>价格筛选 · 未报活动调价进度与价格区间</legend>
     <div className="site-join-controls">
-     {priceTiers.filter(tier=>tier!=='missing_price'||priceTierCounts.get(tier)||selectedPriceTiers.includes(tier)).map(tier=>
-      <button type="button" className="site-join-chip" key={tier} aria-pressed={selectedPriceTiers.includes(tier)}
-       onClick={()=>togglePriceTier(tier)}>{priceTierLabels[tier]}（{priceTierCounts.get(tier)||0}个）</button>)}
-     <button type="button" className="site-join-chip" aria-pressed={needsAdjustment}
-      onClick={()=>setNeedsAdjustment(value=>!value)}>待降价对齐（{needsAdjustmentCount}个）</button>
+     {priceWorkBuckets.map(bucket=>
+      <button type="button" className="site-join-chip" key={bucket.id} aria-pressed={priceBucket===bucket.id}
+       onClick={()=>togglePriceBucket(bucket.id)}>{bucket.label}（{priceBucketCounts[bucket.id]}个）</button>)}
+     <small className="panelnote">已自动排除已报名活动与流量长期加速中商品</small>
     </div>
     <div className="site-join-controls">
      <label>最低申报价 <input inputMode="decimal" value={minPrice} onChange={event=>setMinPrice(event.target.value)}/></label>
@@ -553,7 +559,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
      const effectivePriceTierReason=row.longTermBoost===true
       ?(row.priceTier==='long_term_boost_exempt'&&row.priceTierReason?row.priceTierReason:'流量长期加速中，已豁免所有调价策略')
       :row.priceTierReason;
-     const effectiveNeedsAdjustment=row.needsPriceAdjustment===true&&row.longTermBoost!==true&&effectivePriceTier!=='long_term_boost_exempt';
+     const effectiveNeedsAdjustment=row.needsPriceAdjustment===true&&row.activityStatus!=='enrolled'&&row.longTermBoost!==true&&effectivePriceTier!=='long_term_boost_exempt';
      return <tr key={row.spuId} data-spu-id={row.spuId} data-category={row.categoryName||undefined} data-batch-selected={batch.isSelected(row)}>
      <td><input className="batch-row-check" type="checkbox" aria-label={`选择商品状态 SPU ${row.spuId}`} checked={batch.isSelected(row)} onChange={event=>batch.toggle(row,event.target.checked)}/></td>
      <td>
