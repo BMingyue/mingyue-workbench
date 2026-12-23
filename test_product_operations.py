@@ -299,24 +299,37 @@ class ProductOperationsTests(unittest.TestCase):
                 if flag:
                     self.assertTrue(abnormal[flag])
 
-    def test_extra_tiers_are_ranked_and_protect_missing_enrollment_from_bare_adjustment(self):
+    def test_extra_tiers_require_exact_locked_declared_price_and_protect_only_locked_spus(self):
         self.price_preset("T恤", {"全部规格": {"floor": "18", "activity_price": "30"}}, category="T恤",
                           extra_activity_tiers=[{"name": "利润期", "activity_price": "26", "floor": "22"},
                                                 {"name": "高利润期", "activity_price": "28", "floor": "24"}])
-        self.upload([self.product(str(100001+i), str(200001+i), str(300001+i), title="T恤", declaredPrice=price)
-                     for i, price in enumerate((30, 29, 27, 25))])
+        self.upload([
+            self.product("100001", "200001", "300001", title="T恤", declaredPrice=30),     # standard
+            self.product("100002", "200002", "300002", title="T恤", declaredPrice=28),     # exact 高利润期 28/24
+            self.product("100003", "200003", "300003", title="T恤", declaredPrice=26),     # exact 利润期 26/22
+            self.product("100004", "200004", "300004", title="T恤", declaredPrice=28.50),  # non-locked -> bare_only adjust
+            self.product("100005", "200005", "300005", title="T恤", declaredPrice=26),     # mixed 26 & 28.50 -> not locked
+            self.product("100005", "200005", "300006", title="T恤", declaredPrice=28.50),
+            self.product("100006", "200006", "300007", title="T恤", declaredPrice=25),     # below extra -> bare_only adjust
+        ])
         self.upload([], kind="activities")
-        self.upload([self.boost("disabled", spuId=str(100001+i)) for i in range(4)], kind="accelerators", complete=False)
-        main, high, profit, bare = self.state()["products"]
-        self.assertEqual([row["strategy"]["matchedActivityTier"] for row in (main, high, profit, bare)],
-                         ["标准活动档", "高利润期", "利润期", ""])
-        self.assertEqual([row["needsPriceAdjustment"] for row in (main, high, profit, bare)], [False, False, False, True])
+        self.upload([self.boost("disabled", spuId=f"10000{i}") for i in range(1, 7)], kind="accelerators", complete=False)
+        main, high, profit, drifted, mixed, bare = self.state()["products"]
+        self.assertEqual([row["strategy"]["matchedActivityTier"] for row in (main, high, profit, drifted, mixed, bare)],
+                         ["标准活动档", "高利润期", "利润期", "", "", ""])
+        self.assertEqual([row["needsPriceAdjustment"] for row in (main, high, profit, drifted, mixed, bare)],
+                         [False, False, False, True, True, True])
         self.assertEqual(profit["skus"][0]["smartAction"], "skip_extra_activity_tier")
-        for activity, allowed in [(22.10, True), (21.99, False)]:
-            self.upload([self.activity(spuId="100002", skcId="200002", skuId="300002", activityPrice=activity)],
-                        kind="activities")
-            enrolled = self.state()["products"][1]
-            self.assertEqual(enrolled["strategy"]["enrolledMatchesAllowedTier"], allowed)
+        self.assertEqual(drifted["skus"][0]["smartTargetPrice"], 18.0)
+        for spu_id, skc_id, sku_id, idx, checks in [
+            ("100003", "200003", "300003", 2, [(22.10, True), (22.00, True), (21.99, False)]),
+            ("100002", "200002", "300002", 1, [(24.00, True), (22.10, False)]),
+        ]:
+            for activity, allowed in checks:
+                self.upload([self.activity(spuId=spu_id, skcId=skc_id, skuId=sku_id, activityPrice=activity)],
+                            kind="activities")
+                enrolled = self.state()["products"][idx]
+                self.assertEqual(enrolled["strategy"]["enrolledMatchesAllowedTier"], allowed)
 
     def test_uniform_price_needs_category_title_or_sku_code_and_ignores_global(self):
         self.price_preset("T恤", {"全部规格": {"floor": "18", "activity_price": "30"}}, category="T恤",

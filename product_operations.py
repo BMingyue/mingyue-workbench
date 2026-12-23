@@ -422,10 +422,9 @@ def _evaluate_strategy(item, preset, declared, lines, enrolled_prices, rules_val
         price >= activity for price, (_, activity) in zip(declared, lines))
     qualifying_extra = []
     if rules_valid and valid_declared and not at_standard:
-        min_declared = min(declared)
         for tier in preset["config"].get("extra_activity_tiers", []):
             threshold = price_review.parse_cents(tier["activity_price"])
-            if threshold is not None and min_declared >= threshold:
+            if threshold is not None and all(price == threshold for price in declared):
                 qualifying_extra.append((threshold, tier))
         qualifying_extra.sort(key=lambda entry: entry[0], reverse=True)
     extra = qualifying_extra[0][1] if qualifying_extra else None
@@ -536,7 +535,7 @@ def _evaluate_prices(item, active_skus, presets):
         action = ""
         if target_tier == "bare" and strategy["eligibleForActivity"]:
             target_tier, action = "skip", "skip_extra_activity_tier"
-            reason = f"所有规格均达到{strategy['matchedActivityTier']}申报价，跳过裸跑调价"
+            reason = f"所有规格已锁定{strategy['matchedActivityTier']}申报价，跳过裸跑调价"
 
     adjust_count = 0
     for sku, price, (bare, activity), enrolled_price in zip(active_skus, declared, lines, enrolled_prices):

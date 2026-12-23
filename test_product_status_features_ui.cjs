@@ -101,7 +101,7 @@ const smartProducts = [
   tierProduct(44113, '2026-11-25', 'activity_eligible', 61013, [[71020, 'L', 30, 30, 18]], {
     activityStatus:'enrolled', activityStatusLabel:'已报名', needsPriceAdjustment:false,
   }),
-  tierProduct(44114, '2026-11-25', 'bare_only', 61014, [[71022, 'M', 28, 30, 18]], {
+  tierProduct(44114, '2026-11-25', 'bare_only', 61014, [[71022, 'M', 26, 30, 18]], {
     needsPriceAdjustment:false, priceTargetTier:'skip', strategy:{eligibleForActivity:true, matchedActivityTier:'利润期'},
   }),
 ];
