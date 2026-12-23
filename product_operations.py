@@ -39,6 +39,7 @@ PRICE_TIER_LABELS = {
     "bare_only": "仅裸跑", "below_bare": "含低于裸跑价",
     "unmatched": "待匹配预设/规格", "missing_price": "价格待采集",
     "dual_boost_active": "双扶持运行中",
+    "long_term_boost_exempt": "流量长期加速·已豁免",
 }
 
 
@@ -509,7 +510,10 @@ def _evaluate_prices(item, active_skus, presets):
     enrolled_prices = [_enrolled_activity_price(sku) for sku in active_skus]
     strategy = _evaluate_strategy(price_product, preset, declared, lines, enrolled_prices, bool(preset and not invalid_rule))
     target_tier = "skip"
-    if strategy["dualBoostHealthy"]:
+    if item.get("longTermBoost") is True:
+        tier, action, reason = ("long_term_boost_exempt", "skip_long_term_boost",
+                                "流量长期加速中，已豁免所有调价策略")
+    elif strategy["dualBoostHealthy"]:
         tier, action, reason = ("dual_boost_active", "skip_dual_boost",
                                 "已报活动并开启加速器（双扶持运行中），跳过裸跑调价")
     elif len(observed) != len(active_skus):

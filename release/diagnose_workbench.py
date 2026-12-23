@@ -15,7 +15,8 @@ def diagnose():
     release = json.loads((ROOT/'workbench-release.json').read_text(encoding='utf-8'))
     add('工作台版本', True, release['version'])
     add('自带 Python', Path(sys.executable).resolve().is_relative_to(ROOT/'runtime/python'), sys.version.split()[0])
-    for name in ('psutil', 'PIL', 'playwright', 'greenlet', 'pyee', 'tkinter', 'tzdata'):
+    for name in ('psutil', 'PIL', 'playwright', 'greenlet', 'pyee', 'tkinter', 'tzdata',
+                 'openpyxl', 'et_xmlfile'):
         try:
             importlib.import_module(name)
             add('运行组件 '+name, True)

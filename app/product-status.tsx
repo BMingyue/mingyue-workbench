@@ -247,9 +247,9 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
   if(!invalidPriceFormat&&!invalidPriceOrder)for(const row of joinCandidates){
    if((low!==null||high!==null)&&(row.minDeclaredPrice==null||row.maxDeclaredPrice==null
       ||(low!==null&&row.maxDeclaredPrice<low)||(high!==null&&row.minDeclaredPrice>high)))continue;
-   const tier=row.priceTier as PriceTier;
+   const tier=(row.longTermBoost===true?'long_term_boost_exempt':row.priceTier) as PriceTier;
    const matchesTier=!selectedPriceTiers.length||selectedPriceTiers.includes(tier);
-   const shouldAdjust=row.needsPriceAdjustment===true;
+   const shouldAdjust=row.needsPriceAdjustment===true&&row.longTermBoost!==true&&tier!=='long_term_boost_exempt';
    const matchesAdjustment=!needsAdjustment||shouldAdjust;
    if(matchesAdjustment)priceTierCounts.set(tier,(priceTierCounts.get(tier)||0)+1);
    if(matchesTier&&shouldAdjust)needsAdjustmentCount++;
@@ -272,6 +272,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
    priceTargetTier:row.priceTargetTier,priceTierReason:row.priceTierReason,matchedPresetName:row.matchedPresetName,
    matchedPresetScope:row.matchedPresetScope,needsPriceAdjustment:row.needsPriceAdjustment,
    priceAdjustSkuCount:row.priceAdjustSkuCount,minDeclaredPrice:row.minDeclaredPrice,maxDeclaredPrice:row.maxDeclaredPrice,
+   longTermBoost:row.longTermBoost===true,
   }));
   setPriceScope({mall,filtered:snapshot(rows),selected:snapshot(batch.selectedRows)});
  }
@@ -545,6 +546,14 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
      const rowTitle=String(row.title||('SPU '+row.spuId));
      const passiveTrash=pool==='not_on_sale'&&trashTypeOf(row)==='platform_vanished';
      const rejectedTrash=pool==='not_on_sale'&&trashTypeOf(row)==='review_rejected';
+     const effectivePriceTier=(row.longTermBoost===true?'long_term_boost_exempt':row.priceTier) as PriceTier|undefined;
+     const effectivePriceTierLabel=row.longTermBoost===true
+      ?(row.priceTier==='long_term_boost_exempt'&&row.priceTierLabel?row.priceTierLabel:priceTierLabels.long_term_boost_exempt)
+      :row.priceTierLabel;
+     const effectivePriceTierReason=row.longTermBoost===true
+      ?(row.priceTier==='long_term_boost_exempt'&&row.priceTierReason?row.priceTierReason:'流量长期加速中，已豁免所有调价策略')
+      :row.priceTierReason;
+     const effectiveNeedsAdjustment=row.needsPriceAdjustment===true&&row.longTermBoost!==true&&effectivePriceTier!=='long_term_boost_exempt';
      return <tr key={row.spuId} data-spu-id={row.spuId} data-category={row.categoryName||undefined} data-batch-selected={batch.isSelected(row)}>
      <td><input className="batch-row-check" type="checkbox" aria-label={`选择商品状态 SPU ${row.spuId}`} checked={batch.isSelected(row)} onChange={event=>batch.toggle(row,event.target.checked)}/></td>
      <td>
@@ -584,22 +593,22 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
       </td>
       <td>{row.fluxNewProductPending?<span className="tag amber">新品待出数（刚加站，流量页尚未出数）</span>:<>
        <span className={'tag '+(row.acceleratorSwitchStatus==='enabled'?'green':'amber')}>{row.longTermBoost?'流量长期加速中':row.acceleratorSwitchStatusLabel||'待确认'}</span>
-       {row.longTermBoost&&<p className="panelnote">已豁免巡店常规维护预警</p>}
+       {row.longTermBoost&&<p className="panelnote">已豁免巡店常规维护预警与所有调价策略</p>}
        {(row.accelerators||[]).map((entry:Row,index:number)=><p className="panelnote" key={index}>{entry.siteName} · {entry.statusLabel}{entry.freshness.stale?'（较旧）':''}<br/>{entry.status==='unknown'&&entry.evidence?<>{entry.evidence}<br/></>:null}{entry.priceKind==='offer'?'开启报价':'开启后价格'}：{money(entry.price,entry.currency)}{entry.skuId?' · SKU '+entry.skuId:''}<br/>{stamp(entry.freshness.captured)}</p>)}
        {!row.accelerators.length&&<p className="panelnote">开启后价格待采集</p>}
       </>}</td>
-      <td>{row.priceTierLabel&&<>
-       <span className={'tag '+(row.priceTier==='below_bare'?'red':
-        row.priceTier==='activity_eligible'||row.priceTier==='dual_boost_active'?'green':'amber')}
-        title={row.priceTierReason}>{row.priceTierLabel}</span>
-       <small className="site-join-source">申报价：{declaredPriceRange(row)}{row.needsPriceAdjustment&&' · 待降价对齐'}</small>
-       {row.priceTier==='below_bare'&&<small className="red">整款跳过，待人工处理</small>}
+      <td>{effectivePriceTierLabel&&<>
+       <span className={'tag '+(effectivePriceTier==='below_bare'?'red':
+        effectivePriceTier==='activity_eligible'||effectivePriceTier==='dual_boost_active'||effectivePriceTier==='long_term_boost_exempt'?'green':'amber')}
+        title={effectivePriceTierReason}>{effectivePriceTierLabel}</span>
+       <small className="site-join-source">申报价：{declaredPriceRange(row)}{effectiveNeedsAdjustment&&' · 待降价对齐'}</small>
+       {effectivePriceTier==='below_bare'&&<small className="red">整款跳过，待人工处理</small>}
       </>}
       <details><summary>{row.unjoinedSkuCount>0
        ? `${row.activeSkuCount} 个在售规格（另 ${row.unjoinedSkuCount} 个未加站）· 展开`
        : `${row.skuCount} 个规格 · 展开`}</summary>
        {row.matchedPresetName&&<p className="panelnote">价格预设：{row.matchedPresetName}</p>}
-       {row.priceTierReason&&<p className="panelnote">{row.priceTierReason}</p>}
+       {effectivePriceTierReason&&<p className="panelnote">{effectivePriceTierReason}</p>}
        <table><thead><tr><th>规格 / SKU</th><th>申报价</th><th>整款档位 / 标准价</th><th>报名活动与活动价</th><th>开启后价格 / 报价</th></tr></thead><tbody>
         {row.skus.map((sku:Row,skuIndex:number)=>{
          const unjoined=isUnjoinedPriceVariant(sku);
@@ -609,7 +618,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
           <small>SKC {sku.skcId}<br/>SKU {sku.skuId||'待确认'}{sku.skuCode?<><br/>{sku.skuCode}</>:null}</small>
          </td><td>{money(sku.declaredPrice,sku.currency)}</td><td>
          {unjoined?<small>未加站，不计入调价与预警</small>:<>
-          {row.priceTierLabel&&<div className={row.priceTier==='below_bare'?'red':undefined}>{row.priceTierLabel}</div>}
+          {effectivePriceTierLabel&&<div className={effectivePriceTier==='below_bare'?'red':undefined}>{effectivePriceTierLabel}</div>}
           <small>标准活动价：{sku.activityPrice==null?'—':money(sku.activityPrice)}<br/>标准裸跑价：{sku.barePrice==null?'—':money(sku.barePrice)}</small>
          </>}
         </td><td>

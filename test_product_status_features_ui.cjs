@@ -43,19 +43,20 @@ const products = [
 const tierLabels = {
   activity_eligible: '可报活动', mixed_to_bare: '混合档·需统一裸跑', bare_only: '仅裸跑',
   below_bare: '含低于裸跑价', unmatched: '待匹配预设/规格', missing_price: '价格待采集',
-  dual_boost_active: '双扶持运行中',
+  dual_boost_active: '双扶持运行中', long_term_boost_exempt: '流量长期加速·已豁免',
 };
 const skipReasons = {
   below_bare: '整款含低于标准裸跑价，已整款跳过待人工处理',
   unmatched: '没有价格预设覆盖整款全部规格',
   missing_price: '整款含未采集申报价',
   dual_boost_active: '已报活动并开启加速器（双扶持运行中），跳过裸跑调价',
+  long_term_boost_exempt: '流量长期加速中，已豁免所有调价策略',
 };
 function tierProduct(spu, date, tier, skc, specs, patch = {}) {
   const skus = specs.map(([sku, spec, price, activityPrice, barePrice, targetOverride]) => {
     const target = targetOverride ?? (tier === 'activity_eligible' ? activityPrice : barePrice);
     const skipped = {below_bare: 'skip_below_bare', unmatched: 'skip_unmatched', missing_price: 'skip_missing_price',
-      dual_boost_active: 'skip_dual_boost'}[tier];
+      dual_boost_active: 'skip_dual_boost', long_term_boost_exempt: 'skip_long_term_boost'}[tier];
     const smartAction = skipped || (price === target ? 'already_aligned' : 'adjust');
     return {
       ...variant(String(sku), String(skc), spec, price), priceTier: tier, currency: 'CNY',
@@ -91,6 +92,10 @@ const smartProducts = [
   tierProduct(44109, '2026-11-25', 'activity_eligible', 61009, [[71016, 'S', 29, 30, 18]], {needsPriceAdjustment: false}),
   tierProduct(44110, '2026-11-25', 'activity_eligible', 61004, [[71017, 'XL', 38, 30, 18]]),
   tierProduct(44111, '2026-11-25', 'dual_boost_active', 61011, [[71018, 'L', 23, 30, 18]], {priceTargetTier:'skip'}),
+  tierProduct(44112, '2026-11-25', 'long_term_boost_exempt', 61012, [[71019, 'M', 22, 30, 18]], {
+    priceTargetTier:'skip', longTermBoost:true, acceleratorMode:'long_term',
+    acceleratorSwitchStatus:'enabled', acceleratorSwitchStatusLabel:'流量长期加速中',
+  }),
 ];
 const bulkProducts = Array.from({length: 35}, (_, index) => tierProduct(
   33300 + index, '2026-12-01', 'activity_eligible', 500000 + index, [
@@ -246,7 +251,7 @@ test('enabled includes legacy rows while the two growth mode filters require nat
   assert.deepEqual(await selected(), ['11101','11102','11103']);
   await filter.selectOption('long_term');
   assert.deepEqual(await selected(), ['11101']);
-  await page.locator('td').filter({hasText:'流量长期加速中'}).getByText('已豁免巡店常规维护预警').waitFor();
+  await page.locator('td').filter({hasText:'流量长期加速中'}).getByText('已豁免巡店常规维护预警与所有调价策略').waitFor();
   await filter.selectOption('standard_enabled');
   assert.deepEqual(await selected(), ['11102']);
   await filter.selectOption('disabled');
@@ -655,10 +660,13 @@ test('price wizard chooses type and scope first, supports all pricing modes, and
   assert.equal(await exportButton.count(), 0);
 
   await dialog.getByRole('radio', {name: /^服饰商品/}).check();
-  assert.ok(await dialog.getByRole('radio', {name: '统一一口价', exact: true}).isChecked());
+  assert.ok(await dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true}).isChecked());
+  await dialog.getByRole('radio', {name: '统一一口价', exact: true}).check();
   assert.equal(await detail.locator('tbody tr').count(), 1);
   await field(skcA).waitFor();
   await scope.selectOption('filtered');
+  assert.ok(await dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true}).isChecked());
+  await dialog.getByRole('radio', {name: '统一一口价', exact: true}).check();
   await field(skcB).waitFor();
   await dialog.getByLabel('统一日常申报价').fill('19.95');
   await dialog.getByRole('button', {name: '应用到全部行', exact: true}).click();
@@ -666,7 +674,8 @@ test('price wizard chooses type and scope first, supports all pricing modes, and
   assert.equal(await field(skcB).inputValue(), '19.95');
 
   await dialog.getByRole('radio', {name: /^非服饰商品/}).check();
-  assert.ok(await dialog.getByRole('radio', {name: '按规格分填', exact: true}).isChecked());
+  assert.ok(await dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true}).isChecked());
+  await dialog.getByRole('radio', {name: '按规格分填', exact: true}).check();
   assert.equal(await detail.locator('tbody tr').count(), 3);
   await dialog.getByText('1 条明细缺少有效数字 SKU ID，已剔除', {exact: true}).click();
   await dialog.getByText('SPU 11101 · 第 4 个规格 · 80×50cm').waitFor();
@@ -738,8 +747,10 @@ test('price wizard automatically splits >100 rows into 100-row timestamped xlsx 
   await page.getByRole('button', {name: '智能生成调价表格（当前筛选 35 个 SPU）', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '智能生成调价表格', exact: true});
   await dialog.getByRole('radio', {name: /^非服饰商品/}).check();
-  await dialog.getByText(/共 105 行可导出.*将自动拆分为 2 个 \.xlsx 文件（每批最多 100 行）/).waitFor();
+  assert.ok(await dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true}).isChecked());
+  await dialog.getByText(/共 102 行可导出.*将自动拆分为 2 个 \.xlsx 文件（每批最多 100 行）/).waitFor();
   await dialog.getByRole('radio', {name: '统一一口价', exact: true}).check();
+  await dialog.getByText(/共 105 行可导出.*将自动拆分为 2 个 \.xlsx 文件（每批最多 100 行）/).waitFor();
   await dialog.getByLabel('统一日常申报价').fill('29.99');
   await dialog.getByRole('button', {name: '应用到全部行', exact: true}).click();
   const exportBtn = dialog.getByRole('button', {name: '导出 Temu 调价表格（共 2 个 .xlsx，每批≤100行）', exact: true});
@@ -777,15 +788,22 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   await chip('价格待采集').waitFor();
   assert.equal(await chip('可报活动').textContent(), '可报活动（4个）');
   assert.equal(await chip('待降价对齐').textContent(), '待降价对齐（5个）');
-  await count(11);
+  await count(12);
   assert.equal(await chip('双扶持运行中').textContent(), '双扶持运行中（1个）');
   await chip('双扶持运行中').click();
   await count(1);
   await page.locator('tr[data-spu-id="44111"] .tag.green').getByText('双扶持运行中', {exact:true}).waitFor();
   await chip('双扶持运行中').click();
+  assert.equal(await chip('流量长期加速·已豁免').textContent(), '流量长期加速·已豁免（1个）');
+  await chip('流量长期加速·已豁免').click();
+  await count(1);
+  await page.locator('tr[data-spu-id="44112"] .tag.green').getByText('流量长期加速·已豁免', {exact:true}).waitFor();
+  assert.equal(await page.locator('tr[data-spu-id="44112"]').getByText('待降价对齐').count(), 0);
+  await chip('流量长期加速·已豁免').click();
 
   await chip('待降价对齐').click();
   await count(5);
+  assert.equal(await page.locator('tr[data-spu-id="44112"]').count(), 0);
   await chip('混合档·需统一裸跑').click();
   await count(2);
   await chip('可报活动').click();
@@ -807,7 +825,7 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   await prices.getByRole('alert').getByText('最低申报价不能高于最高申报价。').waitFor();
   await count(0);
   await prices.getByRole('button', {name: '清空价格'}).click();
-  await count(11);
+  await count(12);
   assert.equal(await min.inputValue(), '');
   assert.equal(await max.inputValue(), '');
   assert.equal(await chip('待降价对齐').getAttribute('aria-pressed'), 'false');
@@ -818,15 +836,15 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   await count(0);
   assert.equal(await chip('价格待采集').textContent(), '价格待采集（0个）');
   await page.getByRole('button', {name: '清除筛选', exact: true}).click();
-  await count(11);
+  await count(12);
 
   await chip('含低于裸跑价').click();
   await count(1);
   await page.getByText('整款跳过，待人工处理', {exact: true}).waitFor();
   await page.getByRole('button', {name: '垃圾堆 · 不在售 1', exact: true}).click();
   assert.equal(await prices.count(), 0);
-  await page.getByRole('button', {name: '在售 11', exact: true}).click();
-  await count(11);
+  await page.getByRole('button', {name: '在售 12', exact: true}).click();
+  await count(12);
   await chip('可报活动').click();
   await count(4);
   await shop.selectOption('222');
@@ -839,7 +857,7 @@ test('price tiers, alignment and overlapping ranges combine with other product f
 test('smart export only lowers SKU and SKC prices, and omits entire below-bare products and conflicts', async t => {
   const {page, writes, errors} = await openPage(t);
   await page.getByLabel('商品状态店铺', {exact: true}).selectOption('444');
-  await page.getByRole('button', {name: '智能生成调价表格（当前筛选 11 个 SPU）', exact: true}).click();
+  await page.getByRole('button', {name: '智能生成调价表格（当前筛选 12 个 SPU）', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '智能生成调价表格', exact: true});
   const smart = dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true});
   const preview = dialog.getByLabel('调价明细表');
@@ -854,17 +872,20 @@ test('smart export only lowers SKU and SKC prices, and omits entire below-bare p
   }
 
   await dialog.getByRole('radio', {name: /^非服饰商品/}).check();
-  await dialog.getByText(/双扶持运行中.*跳过裸跑调价（1 行）/).waitFor();
-  assert.equal(await preview.getByText('71018', {exact:true}).count(), 0);
-  await smart.check();
+  assert.equal(await smart.isChecked(), true);
   await dialog.getByLabel('整款档位分布').getByText(/含低于裸跑价整款跳过 1 个 SPU/).waitFor();
   await dialog.getByLabel('整款档位分布').getByText(/双扶持运行中 1 个 SPU/).waitFor();
+  await dialog.getByLabel('整款档位分布').getByText(/流量长期加速·已豁免 1 个 SPU/).waitFor();
   await dialog.getByRole('button', {name: '按整款档位自动计算并筛选待降价行'}).click();
   await preview.getByText('可报活动 → 活动价', {exact: false}).first().waitFor();
   await preview.getByText('混合档·需统一裸跑 → 统一裸跑价', {exact: false}).first().waitFor();
   assert.equal(await preview.locator('tbody tr').count(), 7);
+  assert.equal(await preview.getByText('71018', {exact: true}).count(), 0);
+  assert.equal(await preview.getByText('71019', {exact: true}).count(), 0);
   assert.equal(await preview.getByText('留空', {exact: true}).count(), 7);
   assert.equal(await preview.getByRole('textbox').count(), 0);
+  await dialog.getByText('流量长期加速中 · 已豁免跳过（1 行）', {exact: true}).click();
+  await dialog.getByText(/SPU 44112 · 71019 · .*流量长期加速中/).waitFor();
   const below = dialog.getByText('含低于裸跑价 · 整款跳过（2 行）', {exact: true});
   assert.ok((await below.getAttribute('class')).includes('red'));
   await below.click();
@@ -879,16 +900,23 @@ test('smart export only lowers SKU and SKC prices, and omits entire below-bare p
   await dialog.getByText(/SPU 44109 · 71016 · .*无法核对/).waitFor();
   await dialog.getByText('双扶持运行中 · 已跳过（1 行）', {exact: true}).click();
   await dialog.getByText(/SPU 44111 · 71018 · .*双扶持运行中/).waitFor();
+  await dialog.getByRole('radio', {name: '统一一口价', exact: true}).check();
+  await dialog.getByText(/流量长期加速中.*自动跳过调价（1 行）/).waitFor();
+  await dialog.getByText(/双扶持运行中.*跳过裸跑调价（1 行）/).waitFor();
+  assert.equal(await preview.getByText('71018', {exact: true}).count(), 0);
+  assert.equal(await preview.getByText('71019', {exact: true}).count(), 0);
+  await smart.check();
   await exportOne('non_apparel', [
     ['71001', '107.00'], ['71003', '80.00'], ['71004', '74.00'],
     ['71011', '30.00'], ['71013', '18.00'], ['71014', '18.00'], ['71017', '30.00'],
   ]);
 
   await dialog.getByRole('radio', {name: /^服饰商品/}).check();
-  assert.equal(await dialog.getByRole('radio', {name: '统一一口价', exact: true}).isChecked(), true);
-  await smart.check();
+  assert.equal(await smart.isChecked(), true);
   assert.equal(await preview.locator('tbody tr').count(), 2);
   await preview.getByText('30.00 ～ 38.00', {exact: true}).waitFor();
+  await dialog.getByText('流量长期加速中 · 已豁免跳过（1 行）', {exact: true}).click();
+  await dialog.getByText(/SPU 44112 · 61012 · .*流量长期加速中/).waitFor();
   await dialog.getByText('待核对 · 已跳过（5 行）', {exact: true}).click();
   await dialog.getByText(/SPU 44101 · 61001 · .*目标价冲突.*改选非服饰/).waitFor();
   await dialog.getByText(/SPU 44102 · 61002 · .*目标价冲突.*改选非服饰/).waitFor();
@@ -958,7 +986,7 @@ test('unjoined SKUs are labeled, filtered into trash when all fail, and excluded
   }
 
   await dialog.getByRole('radio', {name: /^非服饰商品/}).check();
-  await smart.check();
+  assert.equal(await smart.isChecked(), true);
   await assertPreview('71021');
   await exportOnly('non_apparel', '71021', '107.00');
   await dialog.getByRole('radio', {name: '按规格分填', exact: true}).check();
@@ -970,7 +998,7 @@ test('unjoined SKUs are labeled, filtered into trash when all fail, and excluded
   await exportOnly('non_apparel', '71021', '115.00');
 
   await dialog.getByRole('radio', {name: /^服饰商品/}).check();
-  await smart.check();
+  assert.equal(await smart.isChecked(), true);
   await assertPreview('61021');
   await exportOnly('apparel', '61021', '107.00');
   await dialog.getByRole('radio', {name: '统一一口价', exact: true}).check();
@@ -988,7 +1016,7 @@ test('smart export batches only the rows that still need a decrease', async t =>
   await page.getByRole('button', {name: '智能生成调价表格（当前筛选 35 个 SPU）', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '智能生成调价表格', exact: true});
   await dialog.getByRole('radio', {name: /^非服饰商品/}).check();
-  await dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true}).check();
+  assert.ok(await dialog.getByRole('radio', {name: '按整款档位智能调价', exact: true}).isChecked());
   await dialog.getByText(/共 102 行可导出.*将自动拆分为 2 个/).waitFor();
   await dialog.getByRole('button', {name: '导出 Temu 调价表格（共 2 个 .xlsx，每批≤100行）'}).click();
   await dialog.getByText(/已按每批 100 行拆分导出 2 个调价表格（共 102 行）/).waitFor();

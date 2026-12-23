@@ -27,7 +27,10 @@ PRODUCTION = (
     '从GitHub安装更新.cmd','maintenance/github_workbench_update.ps1',
 )
 EXCLUDED_DIRS = {'__pycache__','.git','.cache','logs','state'}
-DEPENDENCIES = ('psutil','PIL','playwright','greenlet','pyee','typing_extensions.py','tzdata')
+DEPENDENCIES = (
+    'psutil', 'PIL', 'playwright', 'greenlet', 'pyee', 'typing_extensions.py', 'tzdata',
+    'openpyxl', 'et_xmlfile',
+)
 QUALIFICATION_FILES = ('产品正面图.jpg','产品侧视图.jpg','水洗唛.jpg','包装正视图.jpg','自制证书3.0(1).pdf')
 QUALIFICATION_ROOT = Path('local_tools/qualification')
 FIREFOX_EXTENSIONS = Path('local_tools/browser-addons/firefox')

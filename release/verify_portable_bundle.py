@@ -41,7 +41,22 @@ def main():
         env['TEMU_WORKBENCH_PORT']='18779'
         env['TEMU_WORKBENCH_WEB_PORT']='15173'
         env['PLAYWRIGHT_BROWSERS_PATH']=str(temp/'no-system-browsers')
-        imports=subprocess.run([str(python),'-c','import sys,json,psutil,PIL,playwright,greenlet,pyee,backend; print(json.dumps({"python":sys.executable,"prefix":sys.prefix,"backend":backend.__file__,"playwright":playwright.__file__}))'],cwd=bundle,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',creationflags=flags,timeout=20)
+        runtime_probe = """
+import json, sys
+import psutil, PIL, playwright, greenlet, pyee, backend, openpyxl, et_xmlfile
+print(json.dumps({
+    "python": sys.executable,
+    "prefix": sys.prefix,
+    "backend": backend.__file__,
+    "playwright": playwright.__file__,
+    "openpyxl": openpyxl.__file__,
+    "et_xmlfile": et_xmlfile.__file__,
+}))
+"""
+        imports = subprocess.run(
+            [str(python), '-s', '-c', runtime_probe], cwd=bundle, env=env,
+            capture_output=True, text=True, encoding='utf-8', creationflags=flags, timeout=20,
+        )
         if imports.returncode: raise RuntimeError(imports.stderr)
         result['runtime']=json.loads(imports.stdout)
         for value in result['runtime'].values():

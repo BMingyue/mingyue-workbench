@@ -148,7 +148,8 @@ class ProductOperationsTests(unittest.TestCase):
                         self.assertIn("整款跳过", sku["smartReason"])
         self.assertEqual(result["priceSummary"], {
             "activity_eligible": 1, "mixed_to_bare": 1, "bare_only": 2, "below_bare": 1, "unmatched": 0,
-            "missing_price": 1, "dual_boost_active": 0, "needsPriceAdjustment": 3, "priceAdjustSkuCount": 5, "total": 6,
+            "missing_price": 1, "dual_boost_active": 0, "long_term_boost_exempt": 0,
+            "needsPriceAdjustment": 3, "priceAdjustSkuCount": 5, "total": 6,
         })
 
     def test_mixed_site_review_uses_only_joined_skus_for_price_activity_stock_and_patrol(self):
@@ -425,6 +426,46 @@ class ProductOperationsTests(unittest.TestCase):
         old_long = next(p for p in stale['products'] if p['spuId'] == '100001')
         self.assertEqual(product_operations.resolve_effective_accelerator(old_long), ('enabled', True))
         self.assertEqual(stale['sources']['accelerators']['freshProducts'], 0)
+
+    def test_long_term_boost_exempts_product_from_all_pricing_tiers_and_adjustments(self):
+        self.price_preset("T恤", {"全部规格": {"floor": "18", "activity_price": "30"}}, category="T恤")
+        self.upload([
+            self.product("100001", "200001", "300001", title="T恤", declaredPrice=22),      # bare_only -> would adjust
+            self.product("100002", "200002", "300002", title="T恤", declaredPrice=35),      # activity_eligible -> would adjust
+            self.product("100003", "200003", "300003", title="T恤", declaredPrice=15),      # below_bare
+            self.product("100004", "200004", "300004", title="未分类品", declaredPrice=50), # unmatched
+            self.product("100005", "200005", "300005", title="T恤", declaredPrice=22),      # enrolled + long-term
+            self.product("100006", "200006", "300006", title="T恤", declaredPrice=22),      # standard boost (not long-term)
+        ])
+        self.upload([self.activity(spuId="100005", skcId="200005", skuId="300005", activityPrice=20)], kind="activities")
+        self.upload([
+            *(self.boost(spuId=f"10000{i}", longTermBoost=True, flowGrowMode="long_term",
+                         flowGrowDays=-1, flowGrowEndTime=4102415999000) for i in range(1, 6)),
+            self.boost(spuId="100006", longTermBoost=False, flowGrowMode="standard",
+                       flowGrowDays=14, flowGrowEndTime=1797263999000),
+        ], kind="accelerators")
+        result = self.state()
+        by_spu = {row["spuId"]: row for row in result["products"]}
+        for spu_id in ("100001", "100002", "100003", "100004", "100005"):
+            row = by_spu[spu_id]
+            self.assertEqual((row["priceTier"], row["priceTierLabel"], row["priceTargetTier"],
+                              row["needsPriceAdjustment"], row["priceAdjustSkuCount"]),
+                             ("long_term_boost_exempt", "流量长期加速·已豁免", "skip", False, 0))
+            self.assertEqual([(sku["priceTier"], sku["smartAction"], sku["smartTargetPrice"]) for sku in row["skus"]],
+                             [("long_term_boost_exempt", "skip_long_term_boost", None)])
+            self.assertIn("已豁免所有调价策略", row["priceTierReason"])
+        # Ordinary (non-long-term) boost without activity still enters bare_only / needsPriceAdjustment.
+        standard = by_spu["100006"]
+        self.assertEqual((standard["priceTier"], standard["needsPriceAdjustment"], standard["priceAdjustSkuCount"]),
+                         ("bare_only", True, 1))
+        self.assertEqual(standard["skus"][0]["smartTargetPrice"], 18.0)
+        self.assertEqual(result["priceSummary"]["long_term_boost_exempt"], 5)
+        self.assertEqual(result["priceSummary"]["bare_only"], 1)
+        self.assertEqual(result["priceSummary"]["needsPriceAdjustment"], 1)
+        # Stale accelerator snapshot still preserves long-term boost exemption.
+        stale = product_operations.state(self.connect, "123", now=datetime.now(timezone.utc) + timedelta(days=1))
+        stale_row = next(p for p in stale["products"] if p["spuId"] == "100001")
+        self.assertEqual((stale_row["priceTier"], stale_row["needsPriceAdjustment"]), ("long_term_boost_exempt", False))
 
     def test_growth_uses_newest_fresh_us_observation_and_rejects_conflicts(self):
         long = self.boost(longTermBoost=True, flowGrowMode='long_term', flowGrowDays=None,

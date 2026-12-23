@@ -53,6 +53,15 @@ class ReleaseCompatibilityTests(unittest.TestCase):
     def test_current_python_production_allowlist_is_closed(self):
         builder.validate_production_sources(ROOT, tuple(name for name in builder.PRODUCTION if name.endswith('.py')))
 
+    def test_excel_export_dependencies_in_source_and_portable_runtime(self):
+        requirements = (ROOT / 'requirements.txt').read_text(encoding='utf-8')
+        self.assertRegex(requirements, r'(?m)^openpyxl\b')
+        launcher = (ROOT / '启动明月工作台.cmd').read_text(encoding='utf-8')
+        self.assertIn('import openpyxl, et_xmlfile', launcher)
+        for module in ('openpyxl', 'et_xmlfile'):
+            with self.subTest(module=module):
+                self.assertIn(module, builder.DEPENDENCIES)
+
     def test_staged_maintenance_source_includes_public_theme_assets(self):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / 'source'

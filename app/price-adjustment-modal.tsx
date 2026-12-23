@@ -13,6 +13,7 @@ export const priceTierLabels = {
   activity_eligible: '可报活动', mixed_to_bare: '混合档·需统一裸跑', bare_only: '仅裸跑',
   below_bare: '含低于裸跑价', unmatched: '待匹配预设/规格', missing_price: '价格待采集',
   dual_boost_active: '双扶持运行中',
+  long_term_boost_exempt: '流量长期加速·已豁免',
 };
 export type PriceTier = keyof typeof priceTierLabels;
 type Variant = {
@@ -26,6 +27,7 @@ export type PriceAdjustmentProduct = {
   priceTargetTier?: 'activity' | 'bare' | 'skip'; matchedPresetName?: string; matchedPresetScope?: string;
   priceTierReason?: string; needsPriceAdjustment?: boolean; priceAdjustSkuCount?: number;
   minDeclaredPrice?: number | null; maxDeclaredPrice?: number | null;
+  longTermBoost?: boolean;
 };
 type PriceRule = {floor?: string; target_daily?: string; activity_price?: string};
 type Preset = {name: string; scope: string; config: {size_prices: Record<string, PriceRule>}};
@@ -43,13 +45,21 @@ const MAX_ROWS = 5000;
 const MISSING_SPEC = '未标注规格';
 const TYPE_LABELS = {non_apparel: 'SKU ID', apparel: 'SKC ID'};
 const priceModes: {value: PriceMode; label: string}[] = [
+  {value: 'smart', label: '按整款档位智能调价'},
   {value: 'spec', label: '按规格分填'},
   {value: 'uniform', label: '统一一口价'},
   {value: 'original', label: '按原申报价批量调价'},
-  {value: 'smart', label: '按整款档位智能调价'},
 ];
 const smartStrategies = {activity_eligible: '活动价', mixed_to_bare: '统一裸跑价', bare_only: '裸跑价'} as const;
+const longTermBoostReason = '流量长期加速中，已豁免所有调价策略，自动跳过调价';
 const dualBoostReason = '已报活动并开启加速器（双扶持运行中），跳过裸跑调价';
+
+function isLongTermBoostRow(row: PriceRow) {
+  return row.variants.some(({product, variant}) =>
+    product.longTermBoost === true ||
+    product.priceTier === 'long_term_boost_exempt' ||
+    variant.smartAction === 'skip_long_term_boost');
+}
 
 function isDualBoostRow(row: PriceRow) {
   return row.variants.some(({product, variant}) =>
@@ -144,6 +154,10 @@ function smartRows(rows: PriceRow[], productType: ProductType) {
   const skipped: {row: PriceRow; reason: string; belowBare: boolean}[] = [];
   const aligned: PriceRow[] = [];
   for (const row of rows) {
+    if (isLongTermBoostRow(row)) {
+      skipped.push({row, belowBare: false, reason: longTermBoostReason});
+      continue;
+    }
     if (isDualBoostRow(row)) {
       skipped.push({row, belowBare: false, reason: dualBoostReason});
       continue;
@@ -311,7 +325,15 @@ function PriceDetails({productType, products, presetState}: {
   presetState: {items: Preset[]; active: string; error: string} | null;
 }) {
   const {rows: preparedRows, invalid, skippedUnjoined} = useMemo(() => prepareRows(products, productType), [products, productType]);
-  const rows = useMemo(() => preparedRows.filter(row => !isDualBoostRow(row)), [preparedRows]);
+  const longTermSkippedCount = useMemo(() => preparedRows.filter(isLongTermBoostRow).length, [preparedRows]);
+  const dualBoostSkippedCount = useMemo(
+    () => preparedRows.filter(row => !isLongTermBoostRow(row) && isDualBoostRow(row)).length,
+    [preparedRows],
+  );
+  const rows = useMemo(
+    () => preparedRows.filter(row => !isLongTermBoostRow(row) && !isDualBoostRow(row)),
+    [preparedRows],
+  );
   const groups = useMemo(() => {
     const result = new Map<string, {label: string; rows: PriceRow[]}>();
     for (const row of rows) {
@@ -322,7 +344,7 @@ function PriceDetails({productType, products, presetState}: {
     }
     return [...result];
   }, [rows]);
-  const [mode, setMode] = useState<PriceMode>(productType === 'non_apparel' && groups.length > 1 ? 'spec' : 'uniform');
+  const [mode, setMode] = useState<PriceMode>('smart');
   const [prices, setPrices] = useState<Draft>({});
   const [specPrices, setSpecPrices] = useState<Draft>({});
   const [uniform, setUniform] = useState('');
@@ -478,7 +500,7 @@ function PriceDetails({productType, products, presetState}: {
 
       {smartMode && <>
         <p aria-label="整款档位分布">{Object.entries(priceTierLabels).map(([tier, label]) =>
-          `${tier === 'below_bare' ? label + '整款跳过' : label} ${products.filter(product => (product.priceTier || 'unmatched') === tier).length} 个 SPU`
+          `${tier === 'below_bare' ? label + '整款跳过' : label} ${products.filter(product => (product.longTermBoost ? 'long_term_boost_exempt' : product.priceTier || 'unmatched') === tier).length} 个 SPU`
         ).join(' · ')}</p>
         <Button variant="outline" onClick={calculateSmartPlan}>按整款档位自动计算并筛选待降价行</Button>
       </>}
@@ -534,7 +556,8 @@ function PriceDetails({productType, products, presetState}: {
         <ul>{invalid.map((item, index) => <li key={index}>{item}</li>)}</ul>
       </details>}
       {smartMode && smartPlan && <SmartExclusions plan={smartPlan}/>}
-      {!smartMode && preparedRows.length > rows.length && <p>{dualBoostReason}（{preparedRows.length - rows.length} 行）</p>}
+      {!smartMode && longTermSkippedCount > 0 && <p>{longTermBoostReason}（{longTermSkippedCount} 行）</p>}
+      {!smartMode && dualBoostSkippedCount > 0 && <p>{dualBoostReason}（{dualBoostSkippedCount} 行）</p>}
       <p role="status">共 {exportRows.length} 行可导出 · 已填有效价格 {filled} / {exportRows.length} 行{batches.length > 1 ? ` · 将自动拆分为 ${batches.length} 个 .xlsx 文件（每批最多 ${BATCH_SIZE} 行）` : ''}</p>
       {exportRows.length > MAX_ROWS && <p role="alert">单次最多处理 {MAX_ROWS} 行，请缩小调价范围后分批导出。</p>}
       {exportRows.length > 0 && <div className="tablewrap price-adjustment-preview" tabIndex={0} aria-label="调价明细表">
@@ -584,11 +607,18 @@ function smartOriginalRange(row: PriceRow) {
 }
 
 function SmartExclusions({plan}: {plan: ReturnType<typeof smartRows>}) {
+  const longTermBoost = plan.skipped.filter(item => isLongTermBoostRow(item.row));
   const belowBare = plan.skipped.filter(item => item.belowBare);
-  const dualBoost = plan.skipped.filter(item => isDualBoostRow(item.row));
-  const needsReview = plan.skipped.filter(item => !item.belowBare && !isDualBoostRow(item.row));
+  const dualBoost = plan.skipped.filter(item => !isLongTermBoostRow(item.row) && isDualBoostRow(item.row));
+  const needsReview = plan.skipped.filter(
+    item => !item.belowBare && !isLongTermBoostRow(item.row) && !isDualBoostRow(item.row),
+  );
   const label = (row: PriceRow) => 'SPU ' + [...row.spus].join('、') + ' · ' + row.id;
   return <>
+    {longTermBoost.length > 0 && <details>
+      <summary>流量长期加速中 · 已豁免跳过（{longTermBoost.length} 行）</summary>
+      <ul>{longTermBoost.map(({row, reason}) => <li key={row.id}>{label(row)} · {reason}</li>)}</ul>
+    </details>}
     {belowBare.length > 0 && <details>
       <summary className="red">含低于裸跑价 · 整款跳过（{belowBare.length} 行）</summary>
       <ul>{belowBare.map(({row, reason}) => <li key={row.id}>{label(row)} · {reason}</li>)}</ul>

@@ -31,6 +31,19 @@ if errorlevel 1 (
   )
 )
 
+rem Older portable runtimes have no pip. Keep other features available in that case.
+"%PY_EXE%" -E -B -c "import openpyxl, et_xmlfile" >nul 2>nul
+if errorlevel 1 (
+  "%PY_EXE%" -m pip --version >nul 2>nul
+  if errorlevel 1 (
+    echo [明月工作台] 缺少调价表格组件且当前 Python 不含 pip，请用新版完整便携包修复。其他功能可继续使用。
+  ) else (
+    echo [明月工作台] 正在安装调价表格组件 openpyxl...
+    "%PY_EXE%" -m pip install -r "%~dp0requirements.txt"
+    if errorlevel 1 echo [明月工作台] 调价表格组件安装失败，请检查网络后重新启动。
+  )
+)
+
 if not exist "%~dp0web-dist\index.html" if not exist "%~dp0node_modules\vinext\dist\cli.js" (
   where pnpm >nul 2>nul
   if not errorlevel 1 (
