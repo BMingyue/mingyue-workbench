@@ -12,6 +12,7 @@ import collector
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 NEW_LAUNCH_WINDOW_DAYS = 7
 NEW_LAUNCH_ACCEL_GRACE_DAYS = 2
+NEW_LAUNCH_NON_ACTIVITY_TIERS = {'bare_only', 'mixed_to_bare', 'below_bare'}
 SHOP_BADGE_LABELS = {'customer_service':'客服中心 / 消费者咨询', 'cancellations':'取消订单',
                      'refunds':'退货 / 退款', 'order_center':'订单管理'}
 SHOP_BADGE_FRESH_MINUTES = 5
@@ -659,6 +660,12 @@ def new_launch_monitoring(connect, mall_id, data=None, now=None):
 
         unjoined = int(product.get('unjoinedSkuCount') or 0)
         flux_pending = product.get('fluxNewProductPending') is True
+        strategy = product.get('strategy') or {}
+        price_tier = product.get('priceTier') or ''
+        non_activity_tier = (
+            price_tier in NEW_LAUNCH_NON_ACTIVITY_TIERS
+            and strategy.get('eligibleForActivity') is not True
+        )
         in_new_window = (
             (join_age is not None and 0 <= join_age <= NEW_LAUNCH_WINDOW_DAYS)
             or (join_age is None and created_age is not None and 0 <= created_age <= NEW_LAUNCH_WINDOW_DAYS)
@@ -695,6 +702,7 @@ def new_launch_monitoring(connect, mall_id, data=None, now=None):
             )
         elif (
             activity == 'none'
+            and not non_activity_tier
             and (
                 join_age is not None and 0 <= join_age <= NEW_LAUNCH_WINDOW_DAYS
                 or join_age is None and created_age is not None and 0 <= created_age <= NEW_LAUNCH_WINDOW_DAYS

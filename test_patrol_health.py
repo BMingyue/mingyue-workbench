@@ -289,21 +289,31 @@ class PatrolHealthTests(unittest.TestCase):
             product('old_partial_joined', unjoinedSkuCount=2, siteJoinDate='2026-11-01',
                     productCreatedDate='2026-11-01', fluxNewProductPending=False),
             product('accel', activityStatus='enrolled', hasLiveActivity=True),
-            product('activity', siteJoinDate='2026-12-20'),
+            product('activity', siteJoinDate='2026-12-20', priceTier='activity_eligible'),
+            product('locked_tier_activity', siteJoinDate='2026-12-20', priceTier='bare_only',
+                    strategy={'eligibleForActivity': True}),
+            product('bare_recent', siteJoinDate='2026-12-18', priceTier='bare_only'),
+            product('mixed_bare_recent', siteJoinDate='2026-12-19', priceTier='mixed_to_bare'),
+            product('below_bare_recent', siteJoinDate='2026-12-19', priceTier='below_bare'),
             product('flux', activityStatus='enrolled', hasLiveActivity=True, fluxNewProductPending=True,
                     productCreatedDate='2026-12-20'),
             product('graduated', activityStatus='enrolled', hasLiveActivity=True, acceleratorStatus='enabled'),
         ]}
         result = patrol.new_launch_monitoring(self.connect, '123', data, now=now)
         self.assertEqual(result['counts'], {'stuck_unjoined': 1, 'needs_accelerator': 1,
-                                            'needs_activity': 1, 'waiting_flux': 1})
+                                            'needs_activity': 2, 'waiting_flux': 1})
         self.assertEqual([item['stage'] for item in result['items']],
-                         ['stuck_unjoined', 'needs_accelerator', 'needs_activity', 'waiting_flux'])
+                         ['stuck_unjoined', 'needs_accelerator', 'needs_activity', 'needs_activity', 'waiting_flux'])
         self.assertEqual(result['graduatedCount'], 1)
-        self.assertEqual(result['actionableCount'], 3)
+        self.assertEqual(result['actionableCount'], 4)
         self.assertEqual(result['waitingFluxCount'], 1)
-        self.assertNotIn('graduated', {item['spuId'] for item in result['items']})
-        self.assertNotIn('old_partial_joined', {item['spuId'] for item in result['items']})
+        seen = {item['spuId'] for item in result['items']}
+        self.assertNotIn('graduated', seen)
+        self.assertNotIn('old_partial_joined', seen)
+        self.assertNotIn('bare_recent', seen)
+        self.assertNotIn('mixed_bare_recent', seen)
+        self.assertNotIn('below_bare_recent', seen)
+        self.assertIn('locked_tier_activity', seen)
 
     def test_snapshot_new_launch_monitoring_does_not_increase_pending(self):
         now = datetime(2026, 12, 24, 12, tzinfo=patrol.SHANGHAI)
