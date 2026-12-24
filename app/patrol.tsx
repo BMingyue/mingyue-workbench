@@ -84,7 +84,7 @@ const ANALYTICS_SOURCES = [['flow', '商品流量'], ['ads', '商品推广']] as
 
 type Freshness = {captured?: string; ageMinutes?: number | null; stale?: boolean; accurate?: boolean; hasHistory?: boolean; observedProducts?: number; freshProducts?: number};
 type Sources = Partial<Record<(typeof CORE_SOURCES)[number][0] | (typeof ANALYTICS_SOURCES)[number][0] | 'trafficAttention', Freshness | null>>;
-type TrafficCoverage = {total: number; observed: number; fresh: number; attention: number; clear: number; unknown: number; stale: number};
+type TrafficCoverage = {total: number; observed: number; fresh: number; attention: number; clear: number; unknown: number; stale: number; newPending?: number};
 const strategyLabels = {
   eligible_not_enrolled: '可报活动未报名',
   needs_price_adjustment: '待调价对齐',
@@ -128,6 +128,50 @@ type InventoryMonitoring = {
   soldOutActivityPendingCount?: number;
   stockCoverage: {observedSkus: number; missingSkus: number; totalSkus: number};
 };
+
+type NewLaunchStage = 'stuck_unjoined' | 'needs_accelerator' | 'needs_activity' | 'waiting_flux';
+type NewLaunchItem = Alert & {
+  kind: 'new_launch'; stage: NewLaunchStage; stageLabel: string; actionHint: string;
+  siteJoinDate?: string; productCreatedDate?: string;
+};
+type NewLaunchMonitoring = {
+  windowDays: number; accelGraceDays: number; items: NewLaunchItem[];
+  counts: Record<NewLaunchStage, number>; actionableCount: number; waitingFluxCount: number;
+  totalCount: number; graduatedCount: number;
+};
+
+const newLaunchStageLabels: Record<NewLaunchStage, string> = {
+  stuck_unjoined: '疑卡加站 / 未加站',
+  needs_accelerator: '立即可开加速器',
+  needs_activity: '待报活动',
+  waiting_flux: '等出流量页',
+};
+
+const newLaunchColumns: BatchColumn<NewLaunchItem>[] = [
+  {label: 'SPU', value: item => item.spuId},
+  {label: 'SKC', value: item => item.skcIds?.join('；')},
+  {label: '商品标题', value: item => item.title},
+  {label: '类目', value: item => alertCategory(item) || '未分类'},
+  {label: '阶段', value: item => item.stageLabel},
+  {label: '行动提示', value: item => item.actionHint},
+  {label: '加站日', value: item => item.siteJoinDate},
+  {label: '创建日', value: item => item.productCreatedDate},
+];
+
+function newLaunchPulseSub(monitoring: NewLaunchMonitoring) {
+  const {counts, actionableCount, waitingFluxCount, graduatedCount, windowDays} = monitoring;
+  if (!actionableCount) {
+    return waitingFluxCount
+      ? `等出流量页 ${waitingFluxCount} · 已双开 ${graduatedCount}`
+      : `近 ${windowDays} 天已双开 ${graduatedCount} 件`;
+  }
+  return [
+    counts.stuck_unjoined && `卡加站 ${counts.stuck_unjoined}`,
+    counts.needs_accelerator && `可开加速 ${counts.needs_accelerator}`,
+    counts.needs_activity && `待报活动 ${counts.needs_activity}`,
+    waitingFluxCount && `等出流量页 ${waitingFluxCount}`,
+  ].filter(Boolean).slice(0, 3).join(' · ');
+}
 
 function matchesInventoryType(item: InventoryAlert, type: string) {
   if (type === 'activity_zero') return item.minActivityRemainingStock === 0;
@@ -220,6 +264,7 @@ type State = {
   strategyMonitoring?: {items: Alert[]; unclearedCount: number; counts: Record<StrategyCategory, number>; dualBoostHealthyCount: number};
   inventoryMonitoring?: InventoryMonitoring;
   longTermBoostMonitoring?: LongTermMonitoring;
+  newLaunchMonitoring?: NewLaunchMonitoring;
   window: {active: boolean; slot: string; date: string};
   forceModal: boolean;
   warnModal?: boolean;
@@ -421,6 +466,7 @@ export default function Patrol({
   const [healthReason, setHealthReason] = useState('');
   const [strategyCategory, setStrategyCategory] = useState('');
   const [inventoryType, setInventoryType] = useState('');
+  const [newLaunchStage, setNewLaunchStage] = useState('');
   const [thresholdNotice, setThresholdNotice] = useState('');
   const [status, setStatus] = useState('');
   const [dismissal, setDismissal] = useState<{key: string; at: number} | null>(null);
@@ -434,6 +480,7 @@ export default function Patrol({
   const shopList = useRef<HTMLElement>(null);
   const inventoryList = useRef<HTMLElement>(null);
   const strategyList = useRef<HTMLElement>(null);
+  const newLaunchList = useRef<HTMLElement>(null);
   const shopQuietToggle = useRef<HTMLButtonElement>(null);
   const noticeDialog = useRef<HTMLDialogElement>(null);
   const settingsDialog = useMingyueDialog(settingsOpen);
@@ -505,6 +552,7 @@ export default function Patrol({
         deadlines: value.orderDeadlines?.captured,
         strategyMonitoring: value.strategyMonitoring,
         inventoryMonitoring: value.inventoryMonitoring,
+        newLaunchMonitoring: value.newLaunchMonitoring,
         longTerm: value.longTermBoostMonitoring?.items.map(item => [item.spuId, item.exemptScope, item.isHot]),
       }, (key, entry) => key === 'ageMinutes' ? undefined : entry);
       setData(value);
@@ -573,6 +621,8 @@ export default function Patrol({
     setStrategyCategory('');
     setStrategyProductCategory(allCategories);
     setInventoryType('');
+    setNewLaunchStage('');
+    setNewLaunchCategory(allCategories);
     setThresholdNotice('');
     setInventoryCategory(allCategories);
     lastFingerprint.current = '';
@@ -727,7 +777,7 @@ export default function Patrol({
   const {options:strategyCategoryOptions, active:activeStrategyProductCategory, rows:filteredStrategy, setCategory:setStrategyProductCategory} =
     useAlertCategories(reasonFilteredStrategy);
   const trafficCoverage = current?.trafficAttention.coverage;
-  const trafficComplete = !!trafficCoverage && trafficCoverage.fresh === trafficCoverage.total && trafficCoverage.unknown === 0 && trafficCoverage.stale === 0;
+  const trafficComplete = trafficCoverage?.unknown === 0;
   const healthBatch = useBatchSelection(filteredHealth, JSON.stringify([preferredMall, 'health', activeHealthReason, activeHealthCategory]), item => item.alertKey);
   const healthTrafficEntry=useTrafficAcceleratorEntry(current?.mallId || '',
     (healthBatch.selectedRows.length ? healthBatch.selectedRows : filteredHealth.filter(item=>item.reasons.includes('有活动无加速器')))
@@ -749,6 +799,18 @@ export default function Patrol({
   const {options:inventoryCategoryOptions, active:activeInventoryCategory, rows:filteredInventory, setCategory:setInventoryCategory} =
     useAlertCategories(inventoryByType);
   const inventoryBatch = useBatchSelection(filteredInventory, JSON.stringify([preferredMall, 'inventory', inventoryType, activeInventoryCategory]), item => item.alertKey);
+  const newLaunch = current?.newLaunchMonitoring;
+  const newLaunchItems = newLaunch?.items || [];
+  const newLaunchStageItems = newLaunchStage ? newLaunchItems.filter(item => item.stage === newLaunchStage) : newLaunchItems;
+  const {options:newLaunchCategoryOptions, active:activeNewLaunchCategory, rows:filteredNewLaunch, setCategory:setNewLaunchCategory} =
+    useAlertCategories(newLaunchStageItems);
+  const newLaunchBatch = useBatchSelection(filteredNewLaunch,
+    JSON.stringify([preferredMall, 'new-launch', newLaunchStage, activeNewLaunchCategory]), item => item.alertKey);
+  const launchTargets = newLaunchBatch.selectedRows.length ? newLaunchBatch.selectedRows : filteredNewLaunch;
+  const newLaunchAcceleratorSpus = launchTargets
+    .filter(item => item.stage === 'needs_accelerator')
+    .map(item => item.spuId);
+  const newLaunchTrafficEntry = useTrafficAcceleratorEntry(current?.mallId || '', newLaunchAcceleratorSpus);
 
   async function saveActivityThreshold(value: number) {
     if (busy || refreshing || !preferredMall) return;
@@ -970,7 +1032,7 @@ export default function Patrol({
   const trafficFolded = trafficQuiet && !expanded.traffic;
   const quietLedger = healthFolded ? (trafficFolded ? 'both' : 'health') : (trafficFolded ? 'traffic' : undefined);
   const zen = !deadlinesUnknown && !deadlines.pending && healthUncleared === 0 && trafficUncleared === 0 && shopUncleared === 0 && shopUnknown === 0
-    && !strategy?.unclearedCount && !inventory?.unclearedCount && !inventory?.gap
+    && !newLaunch?.actionableCount && !strategy?.unclearedCount && !inventory?.unclearedCount && !inventory?.gap
     && !expanded.shop && !expanded.health && !expanded.traffic;
   const zenCue = useRef({mall: preferredMall, hadPending: false});
   useEffect(() => {
@@ -985,7 +1047,7 @@ export default function Patrol({
   const trafficEmpty = trafficComplete
     ? trafficCoverage?.total ? '当前完整快照暂无流量待关注商品。' : '当前在售商品范围为空。'
     : '流量标记尚未完整确认。';
-  const detailTargets = {shop: shopList, health: healthList, traffic: trafficList, inventory: inventoryList};
+  const detailTargets = {shop: shopList, health: healthList, traffic: trafficList, inventory: inventoryList, newLaunch: newLaunchList};
   const compact = {shop: quietShopItems.length > 0, health: healthQuiet, traffic: trafficQuiet, inventory: false};
 
   useEffect(() => {
@@ -1058,8 +1120,8 @@ export default function Patrol({
     });
   }
 
-  function jumpToDetail(detail: PatrolDetail) {
-    if (compact[detail]) setExpanded(previous => ({...previous, [detail]: true}));
+  function jumpToDetail(detail: PatrolDetail | 'newLaunch') {
+    if (detail !== 'newLaunch' && compact[detail]) setExpanded(previous => ({...previous, [detail]: true}));
     requestAnimationFrame(() => focusList(detailTargets[detail].current));
   }
 
@@ -1199,7 +1261,8 @@ export default function Patrol({
     )}
     {trafficCoverage && <p className="panelnote" aria-label="流量待关注覆盖">
       在售 {trafficCoverage.total} 件 · 新鲜确认 {trafficCoverage.fresh} 件 · 待关注标记 {trafficCoverage.attention} 件 · 无此标记 {trafficCoverage.clear} 件 · 待确认 {trafficCoverage.unknown} 件
-      {trafficCoverage.stale ? `（含过期 ${trafficCoverage.stale} 件）` : ''}
+      {trafficCoverage.unknown && trafficCoverage.stale ? `（含过期 ${trafficCoverage.stale} 件）` : ''}
+      {trafficCoverage.newPending ? ` · 新品待出流量页 ${trafficCoverage.newPending} 件（已归入新品上新盯防）` : ''}
     </p>}
     {current.trafficAttention.gap && <p className="panelnote" role="status">{current.trafficAttention.gap}</p>}
     {notifyEnabled && shopItems.map(item => {
@@ -1291,10 +1354,16 @@ export default function Patrol({
               ...(inventory ? [{
                 detail: 'inventory' as const, label: '库存补货', count: inventoryItems.length, sub: inventoryBreakdown,
               }] : []),
+              ...(newLaunch ? [{
+                detail: 'newLaunch' as const, label: '新品上新盯防', count: newLaunch.actionableCount,
+                sub: newLaunchPulseSub(newLaunch),
+              }] : []),
             ] as const).map(card => (
               <button type="button" className="patrol-pulse-card" key={card.detail}
-                data-pulse-tone={card.count ? card.detail === 'traffic' ? 'amber' : 'cinnabar' : 'jade'}
-                aria-controls={`patrol-${card.detail}`} onClick={() => jumpToDetail(card.detail)}>
+                data-pulse-tone={card.detail === 'newLaunch' && newLaunch?.counts.stuck_unjoined ? 'cinnabar'
+                  : !card.count ? 'jade' : card.detail === 'traffic' || card.detail === 'newLaunch' ? 'amber' : 'cinnabar'}
+                aria-controls={card.detail === 'newLaunch' ? 'patrol-new-launch' : `patrol-${card.detail}`}
+                onClick={() => jumpToDetail(card.detail)}>
                 <MingyueNumber as="strong" className="patrol-pulse-number" value={card.count} />
                 <span className="patrol-pulse-label">{card.label}</span>
                 {card.sub && <small>{card.sub}</small>}
@@ -1320,6 +1389,70 @@ export default function Patrol({
       {current && current.orderDeadlines !== undefined && <OrderDeadlines key={preferredMall} summary={deadlines}
         version={collectorVersion} busy={collectionBusy} sync={() => void collectNow('order_deadlines')} />}
       <PatrolHotSanctuary key={`sanctuary:${preferredMall}`} mall={preferredMall} active={active} onGoToTrackingList={onTrackSpu} />
+      {newLaunch && <section className="panel patrol-list patrol-new-launch" id="patrol-new-launch" ref={newLaunchList}
+        tabIndex={-1} aria-labelledby="patrol-new-launch-title">
+        <div className="sectionhead">
+          <div>
+            <h2 id="patrol-new-launch-title">新品上新盯防（近 {newLaunch.windowDays} 天冷启动 · 卡加站）</h2>
+            <p className="panelnote">待跟进 {newLaunch.actionableCount} 件 · 等出流量页 {newLaunch.waitingFluxCount} 件 · 已双开毕业 {newLaunch.graduatedCount} 件</p>
+          </div>
+        </div>
+        {!newLaunch.totalCount ? <p className="panelnote patrol-new-launch-empty">近 {newLaunch.windowDays} 天暂无需要盯防的新品，继续保持上新节奏。</p> : <>
+          <PatrolFilters label="新品上新盯防阶段筛选" value={newLaunchStage} onChange={setNewLaunchStage}
+            options={[{value: '', label: '全部', count: newLaunchItems.length},
+              ...(Object.keys(newLaunchStageLabels) as NewLaunchStage[])
+                .map(stage => ({value: stage, label: newLaunchStageLabels[stage], count: newLaunch.counts[stage]}))]}/>
+          <PatrolCategoryFilters label="新品上新盯防" filter={activeNewLaunchCategory}
+            options={newLaunchCategoryOptions} onChange={setNewLaunchCategory}/>
+          {filteredNewLaunch.length ? <>
+            <BatchSelectionTools selection={newLaunchBatch} total={filteredNewLaunch.length} label="新品上新盯防"
+              copyFields={[{label: 'SPU', value: item => item.spuId}, {label: 'SKC', value: item => item.skcIds || []}]}
+              columns={newLaunchColumns}/>
+            <div className="buttons patrol-new-launch-actions">
+              <Button type="button" size="sm" variant="outline" disabled={!newLaunchTrafficEntry.count || newLaunchTrafficEntry.opening}
+                title={newLaunchTrafficEntry.title} onClick={newLaunchTrafficEntry.open}>
+                {newLaunchTrafficEntry.opening ? '正在打开流量加速器…' : `一键去开流量加速器（${newLaunchTrafficEntry.count}）`}
+              </Button>
+              <Button type="button" size="sm" variant="outline" disabled={!newLaunchBatch.selectedRows.length}
+                onClick={() => exportPatrolCsv(newLaunchBatch.selectedRows, newLaunchColumns, '巡店新品上新盯防.csv')}>导出所选 CSV</Button>
+            </div>
+            {newLaunchBatch.visibleRows.map(item => {
+              const previewImages = sanitizeImageList(item.images, item.imageUrl);
+              const previewTitle = item.title || spuTitles.get(item.spuId) || ('SPU ' + item.spuId);
+              const stageTone = item.stage === 'stuck_unjoined' ? 'red'
+                : item.stage === 'needs_accelerator' ? 'amber'
+                : item.stage === 'needs_activity' ? 'gold' : 'quiet';
+              return <article className="patrol-alert-item patrol-new-launch-item" key={item.alertKey} tabIndex={-1}
+                data-guide-key={item.alertKey}>
+                <div className="patrol-alert-thumb">{previewImages[0]
+                  ? <button type="button" className="product-thumb-preview-btn" style={{width: '100%', height: '100%', border: 0, borderRadius: 'inherit'}}
+                      title="点击查看商品大图" aria-label={`查看 ${previewTitle} 大图`}
+                      onClick={() => openProductImagePreview({title: previewTitle, spuId: item.spuId, images: previewImages})}>
+                      <img src={previewImages[0]} alt={'SPU ' + item.spuId} width={74} height={74} loading="lazy" referrerPolicy="no-referrer"/>
+                    </button>
+                  : <span className="panelnote">无图</span>}</div>
+                <div>
+                  <div className="patrol-new-launch-identity">
+                    <strong><ProductTitlePreview title={previewTitle} spuId={item.spuId} images={previewImages}>SPU {item.spuId}</ProductTitlePreview></strong>
+                    <span className={'tag ' + stageTone}>{item.stageLabel}</span>
+                    <label className="batch-row-check"><input type="checkbox" aria-label={'选择新品上新盯防 SPU ' + item.spuId}
+                      checked={newLaunchBatch.isSelected(item)} onChange={event => newLaunchBatch.toggle(item, event.target.checked)}/>选择</label>
+                  </div>
+                  {(item.title || spuTitles.get(item.spuId)) && <div className="panelnote patrol-new-launch-title"><ProductTitlePreview title={previewTitle} spuId={item.spuId} images={previewImages}>{previewTitle}</ProductTitlePreview></div>}
+                  <p className="panelnote">类目：{alertCategory(item) || '未分类'}{item.skcIds?.length ? ' · SKC ' + item.skcIds.join(' / ') : ''}</p>
+                  <p className="patrol-new-launch-hint">{item.actionHint}</p>
+                  <p className="panelnote patrol-new-launch-meta">
+                    加站日 {item.siteJoinDate || '待确认'} · 创建日 {item.productCreatedDate || '待确认'}
+                    {' · 活动：'}{item.activityStatusLabel || '待确认'}
+                    {' · 加速器：'}{item.acceleratorStatusLabel || '待确认'}{item.acceleratorFromStale && '（快照较旧）'}
+                  </p>
+                  <Button variant="outline" size="sm" onClick={() => onTrackSpu(item.spuId)}>查看全程追踪</Button>
+                </div>
+              </article>;
+            })}
+          </> : <p className="panelnote">当前筛选暂无商品。</p>}
+        </>}
+      </section>}
       {current && <section className="panel patrol-list" id="patrol-shop" ref={shopList} tabIndex={-1} aria-label="客服与订单红点预警">
         {(!shopAllClear || expanded.shop) && <h2>客服与订单提醒 · {shopCounts}</h2>}
         {quietShopItems.length > 0 && <div className="shop-quiet-strip">

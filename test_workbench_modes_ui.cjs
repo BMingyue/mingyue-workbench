@@ -217,7 +217,7 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
       if (action.path.endsWith('collect-now')) {
         if (action.body.task_type==='product_status') setCommand(command);
         else if (action.body.task_type==='full_sync') setCommand(fullCommand);
-        else setCommand({...command,kind:action.body.task_type,mall_id:action.body.mall_id,status:'finished'});
+        else { const endedAt = new Date().toISOString(); setCommand({...command,kind:action.body.task_type,mall_id:action.body.mall_id,status:'finished',endedAt,message:'全量采集已完成'}); clients.ui.auto_state = {flow_finished_at: endedAt}; }
       } else if (action.path.endsWith('retry')) {
         setCommand({...command,id:'retry-ui',status:'running',progress_state:{...progress,stage_total:1,stage_index:1,
           stages:[{key:'activities',label:'当前活动报名',status:'running'}]}});
@@ -245,6 +245,9 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await getCard.getByText('另一家店 · 已取消',{exact:true}).waitFor({timeout:4000});
     await page.getByRole('button',{name:'更新加速器状态',exact:true}).click();
     await getCard.getByText('另一家店 · 同步完成',{exact:true}).waitFor();
+    assert.equal(await getCard.getByText('第 3/6 步',{exact:false}).count(),0);
+    await getCard.getByText(/完成于/).waitFor();
+    await storeContext.getByText(/最近采集/).waitFor();
     assert.equal(performed[3].body.task_type,'accelerator_status');
     await openStudio();
     const headerCollect = storeContext.getByRole('button',{name:'一键全量采集',exact:true});

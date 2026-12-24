@@ -1237,7 +1237,7 @@ h2 {
 .product-status-list .filterbar { gap: 6px; margin-bottom: 6px; }
 .product-status-list .filterbar > select { min-width: min(126px, 100%); }
 .product-status-list .filterbar [aria-label='平台类目筛选'] { max-width: min(242px, 100%) !important; }
-.product-status-list .filterbar [aria-label='商品类目筛选'] { max-width: min(155px, 100%) !important; }
+.product-status-list .filterbar [aria-label='商品类目筛选'] { max-width: min(215px, 100%) !important; }
 .product-status-list .site-join-filter { padding: 6px 10px; margin-block: 6px; }
 .product-status-list .site-join-controls + .site-join-controls { margin-top: 4px; }
 .product-status-list input:not([type='checkbox']),
@@ -1259,15 +1259,66 @@ h2 {
 .product-filter-hint { display: block; }
 .product-status-list .product-list-actions { margin-block: 8px; }
 
-@media (min-width: 1280px) {
-  .product-status-list .site-join-filter[aria-label='加站时间筛选'] {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    align-items: center;
-  }
-  .product-status-list .site-join-filter[aria-label='加站时间筛选'] .site-join-controls { margin: 0; }
+.price-quick { margin-block: 12px; }
+.price-quick-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 8px;
 }
+.price-quick-heading strong {
+  font: 700 16px/1.5 var(--font-display);
+  color: var(--ink-deep);
+}
+.price-quick-heading small, .price-quick-cards small { color: var(--ink-secondary); font-size: 12px; }
+.price-quick-heading button {
+  margin-inline-start: auto;
+  font-size: 13px;
+  color: var(--celadon-deep);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.price-quick-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr));
+  gap: 10px;
+}
+.price-quick-cards button {
+  --accent: var(--celadon-deep);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--moon-hairline);
+  padding: 13px 24px 13px 16px;
+  text-align: start;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent) 6%, transparent), transparent),
+    var(--moon-porcelain);
+  color: var(--ink-deep);
+  font-size: 15px;
+  cursor: pointer;
+}
+.price-quick-cards button:first-child { --accent: var(--cinnabar); }
+.price-quick-cards button:last-child { --accent: var(--ink-secondary); }
+.price-quick-cards b {
+  grid-area: 1 / 2 / 3 / 3;
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.price-quick-cards button:hover, .price-quick-cards button[aria-pressed='true'] { border-color: var(--accent); }
+.price-quick-cards button.site-join-chip[aria-pressed='true'] {
+  outline: none;
+  text-decoration: none;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--moon-porcelain));
+  box-shadow: inset 3px 0 var(--accent), inset 0 0 0 1px var(--accent);
+}
+.price-quick-cards svg { position: absolute; right: 6px; top: 6px; color: var(--accent); }
 
 .tt-notice,
 .tt-audit pre,
@@ -1503,6 +1554,26 @@ h2 {
 .workspace-store-actions > .full-collection-button {
   font-weight: 650;
 }
+
+.collection-last, .collector-timing {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  max-width: 100%;
+  color: var(--celadon-deep);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.collector-timing { flex-wrap: wrap; }
+.collector-timing time { font-weight: 650; }
+.collection-last {
+  gap: 5px;
+  background: var(--celadon-soft);
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.collection-last svg { flex-shrink: 0; }
 
 .store-heartbeat-badge {
   display: inline-flex;

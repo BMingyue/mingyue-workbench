@@ -388,12 +388,14 @@
       return {status: snapshot(run)};
     }
     const success = Boolean(message.ok && claim.noRetry);
+    const skipped = !message.ok && message.code === 'skipped';
+    const releaseLock = success || (skipped && claim.noRetry);
     const description = String(message.message || (success ? '已发送咨询' : '流程失败')).slice(0, 300);
     if (!run.dryRun) {
       const {history, pending} = await records();
       const record = {id: claim.id, ok: success, message: description, at: new Date().toISOString(), mallId: run.mallId};
       const newHistory = mergeHistory(history, [record]);
-      const newPending = success ? pending.filter(item => item.mallId !== run.mallId || item.id !== claim.id) : pending;
+      const newPending = releaseLock ? pending.filter(item => item.mallId !== run.mallId || item.id !== claim.id) : pending;
       const changes = {[HISTORY]: newHistory, [PENDING]: newPending};
       if (success) changes[successKey(run.mallId, claim.id)] = true;
       await chrome.storage.local.set(changes);
@@ -404,15 +406,19 @@
       run.completed += 1;
       run.failures = 0;
       worker.failures = 0;
+    } else if (skipped) {
+      run.failedIds.push(claim.id);
+      if (run.dryRun) worker.keepOpen = true;
+    } else if (message.code === 'rateLimited') {
+      // The submission lock stays in place. Only the rate-limit policy counts this hit.
+      run.pendingIds.push(claim.id);
+      pauseForRateLimit(run);
     } else {
       (claim.noRetry ? run.pendingIds : run.failedIds).push(claim.id);
       run.failures += 1;
       worker.failures += 1;
       if (message.code === 'disconnected') stop(run, '客服连接断开，已安全停止');
       if (message.code === 'shopChanged') stop(run, '店铺发生变化，已安全停止');
-      if (message.code === 'rateLimited' && !run.stopping) {
-        pauseForRateLimit(run);
-      }
       if (run.failures >= 5) stop(run, '连续失败 5 次，已安全停止');
       if (worker.failures >= 3 || message.code === 'dialogPending') await retire(run, worker, '连续失败或存在待核实弹窗');
     }

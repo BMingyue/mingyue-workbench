@@ -263,6 +263,61 @@ class PatrolHealthTests(unittest.TestCase):
         self.product['acceleratorStatus'] = 'disabled'
         self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
 
+    def test_new_launch_accelerator_grace_uses_site_join_date(self):
+        now = datetime(2026, 12, 24, 12, tzinfo=patrol.SHANGHAI)
+        self.product.update(activityStatus='enrolled', hasLiveActivity=True, activitySoldOut=False,
+                            acceleratorStatus='disabled', fluxNewProductPending=False,
+                            siteJoinDate='2026-12-22', productCreatedDate='2026-12-01',
+                            activity_history=[{'startDate': '2026-11-01'}])
+        self.assertEqual(patrol.health_anomalies(self.connect, '123', now=now), [])
+        self.product['siteJoinDate'] = '2026-12-20'
+        self.assertIn('有活动无加速器', patrol.health_anomalies(self.connect, '123', now=now)[0]['reasons'])
+        self.product['siteJoinDate'] = '2026-12-22'
+        self.product['isHot'] = True
+        self.assertIn('有活动无加速器', patrol.health_anomalies(self.connect, '123', now=now)[0]['reasons'])
+
+    def test_new_launch_monitoring_stages_are_mutually_exclusive_and_graduated(self):
+        now = datetime(2026, 12, 24, 12, tzinfo=patrol.SHANGHAI)
+        def product(spu, **changes):
+            return {'spuId': spu, 'saleStatus': 'on_sale', 'activityStatus': 'none',
+                    'acceleratorStatus': 'disabled', 'hasLiveActivity': False,
+                    'siteJoinDate': '2026-12-23', 'productCreatedDate': '2026-12-23',
+                    'fluxNewProductPending': False, **changes}
+        data = {'products': [
+            product('stuck', unjoinedSkuCount=2, siteJoinDate='', productCreatedDate='2026-11-01',
+                    fluxNewProductPending=True),
+            product('old_partial_joined', unjoinedSkuCount=2, siteJoinDate='2026-11-01',
+                    productCreatedDate='2026-11-01', fluxNewProductPending=False),
+            product('accel', activityStatus='enrolled', hasLiveActivity=True),
+            product('activity', siteJoinDate='2026-12-20'),
+            product('flux', activityStatus='enrolled', hasLiveActivity=True, fluxNewProductPending=True,
+                    productCreatedDate='2026-12-20'),
+            product('graduated', activityStatus='enrolled', hasLiveActivity=True, acceleratorStatus='enabled'),
+        ]}
+        result = patrol.new_launch_monitoring(self.connect, '123', data, now=now)
+        self.assertEqual(result['counts'], {'stuck_unjoined': 1, 'needs_accelerator': 1,
+                                            'needs_activity': 1, 'waiting_flux': 1})
+        self.assertEqual([item['stage'] for item in result['items']],
+                         ['stuck_unjoined', 'needs_accelerator', 'needs_activity', 'waiting_flux'])
+        self.assertEqual(result['graduatedCount'], 1)
+        self.assertEqual(result['actionableCount'], 3)
+        self.assertEqual(result['waitingFluxCount'], 1)
+        self.assertNotIn('graduated', {item['spuId'] for item in result['items']})
+        self.assertNotIn('old_partial_joined', {item['spuId'] for item in result['items']})
+
+    def test_snapshot_new_launch_monitoring_does_not_increase_pending(self):
+        now = datetime(2026, 12, 24, 12, tzinfo=patrol.SHANGHAI)
+        product = {'spuId': 'new', 'saleStatus': 'on_sale', 'activityStatus': 'none',
+                   'acceleratorStatus': 'disabled', 'hasLiveActivity': False,
+                   'siteJoinDate': '2026-12-23', 'productCreatedDate': '2026-12-23'}
+        ops = {'mallId': '123', 'generatedAt': now.isoformat(), 'sources': {}, 'products': [product]}
+        with patch('product_operations.dashboard_view', return_value=ops):
+            value = patrol.snapshot(self.connect, '123', now=now)
+        self.assertIn('newLaunchMonitoring', value)
+        self.assertEqual(value['newLaunchMonitoring']['actionableCount'], 1)
+        self.assertEqual(value['pending'], 0)
+        self.assertFalse(value['warnModal'])
+
     def test_hot_alerts_sort_merge_and_reappear_after_recovery(self):
         baseline = {**self.product, 'acceleratorStatus': 'disabled', 'isHot': True,
                     'trafficAttentionStatus': 'clear', 'trafficAttentionFreshness': {'stale': False},

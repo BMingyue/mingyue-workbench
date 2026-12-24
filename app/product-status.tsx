@@ -31,9 +31,9 @@ const friendlySyncText=(value:any)=>String(value||'')
  .replace(/(数据已安全暂存扩展中，待自动补传（[^）]+)$/,'$1）');
 const money=(value:any,currency='CNY')=>value==null||value===''?'待采集':(currency==='CNY'?'¥':currency==='USD'?'$':currency+' ')+Number(value).toFixed(2);
 const priceWorkBuckets=[
- {id:'unadjusted',label:'未调价'},
- {id:'ready_activity',label:'调价后·可报活动'},
- {id:'ready_bare',label:'调价后·仅裸跑'},
+ {id:'unadjusted',label:'未调价',hint:'待降价对齐'},
+ {id:'ready_activity',label:'调价后·可报活动',hint:'已达活动档'},
+ {id:'ready_bare',label:'调价后·仅裸跑',hint:'仅裸跑档位'},
 ] as const;
 type PriceWorkBucket=typeof priceWorkBuckets[number]['id'];
 function priceWorkBucketOf(row:Row):PriceWorkBucket|null{
@@ -131,6 +131,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
   }
  }
  const [showSingleDateNodes,setShowSingleDateNodes]=useState(false);
+ const [joinOpen, setJoinOpen] = useState(false);
  const [orderFilter,setOrderFilter]=useState(defaultOrderFilter);
  const orders=useMemo(()=>orderRange(orderFilter),[orderFilter]);
  const [priceBucket,setPriceBucket]=useState<PriceWorkBucket|''>('');
@@ -176,8 +177,9 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
  useEffect(()=>{setMessage('');setEditingRules(false);setEditingProduct(null)},[mall]);
  useEffect(()=>{setMessage('');setEditingRules(false);setEditingProduct(null);setPriceScope(null)},[mode]);
  const clearJoinFilters=useCallback(()=>{setJoinDates([]);setJoinStart('');setJoinEnd('')},[]);
- const clearPriceFilters=useCallback(()=>{
-  setPriceBucket('');setMinPrice('');setMaxPrice('');
+ const clearDeclaredPrice=useCallback(()=>{
+  setMinPrice('');
+  setMaxPrice('');
  },[]);
  useEffect(()=>{
   setCategory(allCategories);setPlatformCategory(allCategories);setBatchCategory('');
@@ -185,8 +187,12 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
   setTrashFilter('all');
   setOnlyHot(false);
   setOnlyLowStock(false);
-  clearJoinFilters();clearPriceFilters();setShowSingleDateNodes(false);setPriceScope(null);
- },[mall,pool,clearJoinFilters,clearPriceFilters]);
+  clearJoinFilters();
+  clearDeclaredPrice();
+  setPriceBucket('');
+  setShowSingleDateNodes(false);
+  setPriceScope(null);
+ },[mall,pool,clearJoinFilters,clearDeclaredPrice]);
  const categories=useMemo(()=>{
   if(!data||data.mallId!==mall)return [];
   const counts=new Map<string,number>();
@@ -250,7 +256,8 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
  const invalidPriceFormat=[minPrice,maxPrice].some(value=>
   value.trim()!==''&&(!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())||!Number.isFinite(Number(value))));
  const invalidPriceOrder=low!==null&&high!==null&&low>high;
- const priceFilterActive=Boolean(minPrice||maxPrice||priceBucket);
+ const declaredPriceActive = Boolean(minPrice || maxPrice);
+ const priceFilterActive = declaredPriceActive || Boolean(priceBucket);
  const {rows,priceBucketCounts}=useMemo(()=>{
   const priceBucketCounts:Record<PriceWorkBucket,number>={unadjusted:0,ready_activity:0,ready_bare:0};
   if(pool!=='on_sale')return {rows:joinCandidates,priceBucketCounts};
@@ -327,8 +334,12 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
   {label: '加速器', active: boost !== 'all', clear: () => setBoost('all')},
   {label: '订单量', active: orders.active, clear: () => setOrderFilter(defaultOrderFilter)},
   {label: '加站时间', active: joinTimeActive, clear: clearJoinFilters},
-  {label: '价格', active: priceFilterActive, clear: clearPriceFilters},
+  {label: '申报价', active: declaredPriceActive, clear: clearDeclaredPrice},
  ].filter(group => group.active);
+ const joinExpanded = joinOpen || joinRangeInvalid;
+ useEffect(() => {
+  if (joinTimeActive) setJoinOpen(true);
+ }, [joinTimeActive, filtersOpen]);
  const coverage=data&&<p className="panelnote" aria-label="平台类目采集覆盖">
   平台类目已采集 {data.categoryCoverage?.matched??data.products.filter((row:Row)=>!row.platformCategoryConflict&&!!platformLabel(row)).length} / {data.products.length} 个 SPU · 待采集 {data.categoryCoverage?.missing??data.products.filter((row:Row)=>platformLeaf(row).key==='missing').length} · 冲突待核对 {data.categoryCoverage?.conflicts??data.products.filter((row:Row)=>row.platformCategoryConflict).length}。
   {showSync&&<>平台类目缺失的商品仍保留在列表中。{data.products.some((row:Row)=>!platformLabel(row)&&!row.platformCategoryConflict)&&'可更新商品＋活动补采。'}</>}
@@ -440,15 +451,36 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
     </button>)}
    </div>}
    {pool === 'on_sale' && data?.mallId === mall && <>
+    <div className="price-quick" role="group" aria-label="调价进度筛选">
+     <div className="price-quick-heading">
+      <strong>调价进度快筛</strong>
+      <small>已自动排除已报名活动与流量长期加速中商品</small>
+      {priceBucket && <button type="button" onClick={() => setPriceBucket('')}>清除调价筛选</button>}
+     </div>
+     <div className="price-quick-cards">
+      {priceWorkBuckets.map(bucket => (
+       <button type="button" className="site-join-chip" key={bucket.id} aria-pressed={priceBucket === bucket.id}
+        aria-label={`${bucket.label}（${priceBucketCounts[bucket.id]}个）`} onClick={() => togglePriceBucket(bucket.id)}>
+        <strong>{bucket.label}</strong>
+        <small>{bucket.hint}</small>
+        <b>{priceBucketCounts[bucket.id]}</b>
+        {priceBucket === bucket.id && <CheckCircle2 size={15} aria-hidden="true"/>}
+       </button>
+      ))}
+     </div>
+    </div>
+    <div className="product-filter-sheet">
     <div className="product-filter-switch">
      <button type="button" onClick={toggleFilters} aria-expanded={filtersOpen}
+      aria-label={filtersOpen ? '收起进阶筛选' : '展开进阶筛选'}
       aria-controls="product-advanced-filters" disabled={filtersInvalid}>
       <SlidersHorizontal size={15} aria-hidden="true"/>
       {filtersOpen ? '收起进阶筛选' : '展开进阶筛选'}
+      {appliedFilters.length > 0 && <span>{appliedFilters.length} 项已筛</span>}
       <ChevronDown size={15} aria-hidden="true"/>
      </button>
-     {!filtersOpen && !appliedFilters.length && <span>类目 · 活动 · 加速器 · 订单量 · 加站时间 · 价格</span>}
-     {!filtersOpen && appliedFilters.map(group =>
+     {!appliedFilters.length && <span>类目 · 活动与加速器 · 申报价 · 订单量 · 加站时间</span>}
+     {appliedFilters.map(group =>
       <button key={group.label} type="button" aria-label={'清除' + group.label + '条件'} onClick={group.clear}>
        {group.label}已筛选 <X size={13} aria-hidden="true"/>
       </button>
@@ -456,12 +488,13 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
      {filtersInvalid && <span role="status">请先修正筛选条件</span>}
     </div>
     <div id="product-advanced-filters" hidden={!filtersOpen}>
+     <strong className="filter-section-title">类目与状态</strong>
      <div className="filterbar">
      <CategorySelect label="平台类目" filter={platformCategory} onChange={setPlatformCategory} width={300}
        title="按商品所属的末级平台类目筛选，保留完整路径区分同名类目"
        allLabel={'全部平台类目（' + (data?.products?.length ?? 0) + '）'}
        options={platformCategories.map(item => ({value: item.key, label: item.label, count: item.count}))}/>
-     <CategorySelect label="商品类目" filter={category} onChange={setCategory} width={180}
+     <CategorySelect label="商品类目" filter={category} onChange={setCategory} width={215}
        allLabel={'全部业务类目（' + (data?.products?.length ?? 0) + '）'}
        options={categories.map(item => ({value: item.name, label: item.name, count: item.count}))}/>
       <select aria-label="活动状态筛选" value={activity} onChange={event=>setActivity(event.target.value)}><option value="all">全部活动状态</option><option value="enrolled">有报名记录</option><option value="none">当前无生效活动</option><option value="unknown">活动待确认</option></select>
@@ -471,9 +504,27 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
        <option value="disabled">未开启</option><option value="unknown">待确认</option>
      </select>
      </div>
-    <OrderCountFilter filter={orderFilter} onChange={setOrderFilter} error={orders.error}/>
-    <fieldset className="site-join-filter" aria-label="加站时间筛选">
-    <legend>加站时间 · 智能时间节点（北京时间）</legend>
+     <div className="product-range-pair">
+      <fieldset className="site-join-filter" aria-label="申报价筛选">
+       <legend>申报价区间</legend>
+       <div className="site-join-controls">
+        <label>最低申报价 <input inputMode="decimal" value={minPrice} onChange={event=>setMinPrice(event.target.value)}/></label>
+        <label>最高申报价 <input inputMode="decimal" value={maxPrice} onChange={event=>setMaxPrice(event.target.value)}/></label>
+        <Button variant="ghost" disabled={!declaredPriceActive} onClick={clearDeclaredPrice}>清空申报价</Button>
+        {invalidPriceOrder ? <small role="alert">最低申报价不能高于最高申报价。</small> :
+         invalidPriceFormat && <small role="alert">请输入有效的非负申报价。</small>}
+       </div>
+      </fieldset>
+      <OrderCountFilter filter={orderFilter} onChange={setOrderFilter} error={orders.error}/>
+     </div>
+    <div className="product-join-dates" role="group" aria-label="加站时间筛选">
+     <button type="button" className="filter-section-title" aria-expanded={joinExpanded}
+      aria-controls="product-join-options" disabled={joinRangeInvalid} onClick={() => setJoinOpen(!joinOpen)}>
+      <Clock3 size={15} aria-hidden="true"/>加站时间 · 北京时间
+      {joinTimeActive && <span>已选 {joinDates.length + Number(joinRangeActive)} 项</span>}
+      <ChevronDown size={15} aria-hidden="true"/>
+     </button>
+     <div id="product-join-options" hidden={!joinExpanded}>
     <div className="site-join-controls">
      {joinNodes.filter(node=>!hasBatchNode||showSingleDateNodes||node.isBatch||joinDates.includes(node.date)).map(node=>
       <button type="button" className="site-join-chip" data-batch={node.isBatch} key={node.date}
@@ -494,24 +545,9 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
       joinRangeActive&&joinDates.length>0&&<small>同时满足所选节点和日期区间的商品才会显示。</small>}
     </div>
     {missingJoins>0&&<small className="panelnote product-filter-hint">{missingJoins} 个商品加站时间待采集，可在「采集状态」更新加速器状态补采。</small>}
-   </fieldset>
-   <fieldset className="site-join-filter" aria-label="价格筛选">
-    <legend>价格筛选 · 未报活动调价进度与价格区间</legend>
-    <div className="site-join-controls">
-     {priceWorkBuckets.map(bucket=>
-      <button type="button" className="site-join-chip" key={bucket.id} aria-pressed={priceBucket===bucket.id}
-       onClick={()=>togglePriceBucket(bucket.id)}>{bucket.label}（{priceBucketCounts[bucket.id]}个）</button>)}
-     <small className="panelnote">已自动排除已报名活动与流量长期加速中商品</small>
+     </div>
     </div>
-    <div className="site-join-controls">
-     <label>最低申报价 <input inputMode="decimal" value={minPrice} onChange={event=>setMinPrice(event.target.value)}/></label>
-     <span aria-hidden="true">～</span>
-     <label>最高申报价 <input inputMode="decimal" value={maxPrice} onChange={event=>setMaxPrice(event.target.value)}/></label>
-     <Button variant="ghost" disabled={!priceFilterActive} onClick={clearPriceFilters}>清空价格</Button>
-     {invalidPriceOrder?<small role="alert">最低申报价不能高于最高申报价。</small>:
-      invalidPriceFormat&&<small role="alert">请输入有效的非负申报价。</small>}
     </div>
-   </fieldset>
     </div>
    </>}
    {pool==='on_sale'&&data?.mallId===mall&&<div className="product-filter-summary">
@@ -525,7 +561,9 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
      <Button variant="ghost" onClick={()=>{
       setCategory(allCategories);setPlatformCategory(allCategories);setOrderFilter(defaultOrderFilter);
       setOnlyHot(false);setOnlyLowStock(false);setQuery('');setActivity('all');setBoost('all');
-      clearJoinFilters();clearPriceFilters();
+      clearJoinFilters();
+      clearDeclaredPrice();
+      setPriceBucket('');
      }}>清除筛选</Button>}
    </div>}
    <BatchSelectionTools selection={batch} total={rows.length} label="商品状态" copyFields={[{label:'SPU',value:row=>row.spuId},{label:'SKC',value:row=>skcIdsOf(row)}]} columns={[{label:'SPU',value:row=>row.spuId},{label:'类目',value:row=>row.categoryName},{label:'平台类目',value:row=>platformLabel(row)},{label:'平台类目ID',value:row=>row.platformCategoryId},{label:'归类依据',value:row=>row.categorySourceLabel},{label:'在售状态',value:row=>row.saleStatusLabel},{label:'活动',value:row=>row.activityStatusLabel},{label:'活动名称',value:row=>(row.activityNames||[]).join('；')},{label:'加速器',value:row=>row.acceleratorSwitchStatusLabel},{label:'采集时间',value:row=>stamp(row.freshness?.captured||row.captured)},{label:'加站时间',value:row=>pool==='on_sale'?(row.siteJoinDate||'待采集'):''},{label:'SKC',value:row=>skcIdsOf(row).join('；')}]}/>

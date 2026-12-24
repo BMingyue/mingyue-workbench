@@ -286,13 +286,14 @@ async function fixture(browser, app, tabId, options = {}) {
     return app.send(type.slice(prefix.length), data, tabId);
   });
   await page.goto(app.tabs.get(tabId).url);
-  await page.evaluate(({expire = false, missing = '', failure = '', closureOnly = '', wrongFirst = false, fallback = false}) => {
+  await page.evaluate(({expire = false, missing = '', failure = '', closureOnly = '', wrongFirst = false, fallback = false,
+    keepOpen = [], emptyIds = [], unmatched = ''}) => {
     const steps = [];
     const consulted = [];
     const queried = [];
     const sends = [];
     const replies = [];
-    window.fixture = {steps, consulted, queried, sends, replies, nativeQueries: 0};
+    window.fixture = {steps, consulted, queried, sends, replies, nativeQueries: 0, queryTimes: [], consultTimes: []};
     window.chrome = {runtime: {
       id: 'test-extension', getManifest: () => ({version: '0.33.0'}),
       sendMessage: async message => {
@@ -352,6 +353,14 @@ async function fixture(browser, app, tabId, options = {}) {
       action.textContent = '咨询';
       action.onclick = () => {
         consulted.push(id);
+        window.fixture.consultTimes.push(performance.now());
+        if (keepOpen.includes(id)) {
+          if (id === keepOpen[0]) {
+            get('toast').textContent = '请勿重复咨询';
+            get('toast').hidden = false;
+          }
+          return;
+        }
         if (id === failure) {
           get('query').disabled = true;
           input.disabled = true;
@@ -374,13 +383,14 @@ async function fixture(browser, app, tabId, options = {}) {
     get('query').onclick = () => {
       const id = input.value;
       queried.push(id);
+      window.fixture.queryTimes.push(performance.now());
       get('empty').hidden = true;
       get('loading').hidden = false;
       // Previous results stay visible until the new query resolves.
       setTimeout(() => {
         get('results').replaceChildren(row('1' + id));
-        if (id === missing) get('empty').hidden = false;
-        else get('results').append(row(id));
+        if (id === missing || emptyIds.includes(id)) get('empty').hidden = false;
+        else if (id !== unmatched) get('results').append(row(id));
         get('loading').hidden = true;
       }, 150);
     };
@@ -413,12 +423,12 @@ async function withChrome(callback) {
   try { await callback(browser); } finally { await browser.close(); }
 }
 
-async function startPanel(page, ids, dryRun = false, concurrency = 1) {
+async function startPanel(page, ids, dryRun = false, concurrency = 1, retry = 0) {
   await page.locator('#wbSitePublishRoot [data-act="show"]').click();
   await page.locator('#wbsp-ids').fill(ids.join('\n'));
   await page.locator('#wbsp-concurrency').fill(String(concurrency));
   await page.locator('#wbsp-delay').fill('0');
-  await page.locator('#wbsp-retry').fill('0');
+  await page.locator('#wbsp-retry').fill(String(retry));
   await page.locator('#wbsp-dry-run').setChecked(dryRun);
   await page.locator('#wbSitePublishRoot [data-act="start"]').click();
 }
@@ -493,7 +503,7 @@ test('unusable SKC fields and multi-field filter dialogs cannot intercept a sear
   });
 });
 
-test('Beast MDL search closes via a bare SVG and never clicks the input clear icon', async () => {
+test('Beast MDL search stays open after a miss and never clicks the SVG or input clear icon', async () => {
   await withChrome(async browser => {
     const {page} = await fixture(browser, coordinator(), 1, {missing: '4333'});
     await page.evaluate(() => {
@@ -516,7 +526,7 @@ test('Beast MDL search closes via a bare SVG and never clicks the input clear ic
     });
     await startPanel(page, ['4333', '4444']);
     const result = await waitForCompletion(page);
-    assert.deepEqual(result.steps.slice(4), ['发商品', '关闭 SVG', '发商品']);
+    assert.deepEqual(result.steps.slice(4), ['发商品']);
     assert.deepEqual(result.consulted, ['4444']);
     assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /未查到 SKC 4333（暂无相关商品）/);
   });
@@ -532,18 +542,18 @@ test('a stuck search preserves the missing SKC and waits past an old empty state
       query.onclick = () => {
         if (window.fixture.queried.length === 0) return original();
         // No loading indicator. The same empty node stays on screen until the response.
-        setTimeout(original, 250);
+        setTimeout(original, 1150);
       };
     });
     await startPanel(page, ['4333', '4444']);
     const result = await waitForCompletion(page);
     assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /未查到 SKC 4333（暂无相关商品）/);
-    assert.deepEqual(result.steps.slice(4), ['发商品', '关闭无效']);
+    assert.deepEqual(result.steps.slice(4), ['发商品']);
     assert.deepEqual(result.consulted, ['4444']);
   });
 });
 
-test('unchanged empty results settle without a spinner and a second close control works', async () => {
+test('unchanged empty results settle without a spinner and leave every close control untouched', async () => {
   await withChrome(async browser => {
     const {page} = await fixture(browser, coordinator(), 1);
     await page.evaluate(() => {
@@ -558,10 +568,81 @@ test('unchanged empty results settle without a spinner and a second close contro
     });
     await startPanel(page, ['4333']);
     const result = await waitForCompletion(page);
-    assert.deepEqual(result.steps.slice(4), ['发商品', '首次关闭无效', '关闭搜索']);
+    assert.deepEqual(result.steps.slice(4), ['发商品']);
     assert.deepEqual(result.queried, ['4333']);
     assert.deepEqual(result.consulted, []);
     assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /未查到 SKC 4333（暂无相关商品）/);
+  });
+});
+
+test('duplicate and silent consultations reuse one search and ignore an old exact row for the next SKC', async () => {
+  await withChrome(async browser => {
+    const app = coordinator();
+    const ids = ['6111', '16111', '161112'];
+    const {page} = await fixture(browser, app, 1, {keepOpen: ids.slice(0, 2)});
+    await page.evaluate(() => {
+      const query = document.querySelector('#query');
+      const original = query.onclick;
+      query.onclick = () => {
+        if (window.fixture.queried.length !== 1) return original();
+        // The first response also contained 16111. Do not consult it while the new request is starting.
+        document.querySelector('#results button').onclick = () => window.fixture.steps.push('误点旧行');
+        setTimeout(original, 700);
+      };
+    });
+    await startPanel(page, ids);
+    const result = await waitForCompletion(page);
+    assert.deepEqual(result.steps.slice(4), ['发商品']);
+    assert.deepEqual(result.queried, ids);
+    assert.deepEqual(result.consulted, ids);
+    assert(result.queryTimes[1] - result.consultTimes[0] < 2000);
+    assert(result.queryTimes[2] - result.consultTimes[1] < 1200);
+    assert.deepEqual(app.saved[PENDING], []);
+    assert.deepEqual(app.saved[HISTORY].filter(item => item.ok).map(item => item.id).sort(), [...ids].sort());
+  });
+});
+
+test('six empty or unmatched SKCs skip once each with retries enabled and the seventh is consulted', async () => {
+  await withChrome(async browser => {
+    const app = coordinator();
+    const ids = ['5401', '5402', '5403', '5404', '5405', '5406', '5407'];
+    const {page} = await fixture(browser, app, 1, {emptyIds: ids.slice(0, 5), unmatched: ids[5]});
+    await startPanel(page, ids, false, 1, 2);
+    const result = await waitForCompletion(page);
+    assert.deepEqual(result.steps.slice(4), ['发商品']);
+    assert.deepEqual(result.queried, ids);
+    assert.deepEqual(result.consulted, ['5407']);
+    assert(result.queryTimes[6] - result.queryTimes[5] < 2600);
+    const reports = result.sends.filter(entry => entry.type === prefix + 'WORKER_REPORT');
+    assert.deepEqual(reports.filter(entry => entry.code === 'skipped').map(entry => entry.id), ids.slice(0, 6));
+    assert.deepEqual(app.saved[PENDING], []);
+    await page.locator('#wbSitePublishRoot [data-act="keep-failed"]').click();
+    assert.equal(await page.locator('#wbsp-ids').inputValue(), ids.slice(0, 6).join('\n'));
+  });
+});
+
+test('post-consult shop changes, disconnects and rate limits override a duplicate prompt and retain the lock', async () => {
+  await withChrome(async browser => {
+    for (const [code, prompt] of [['shopChanged', '检测到店铺已切换'], ['disconnected', '客服已断开'], ['rateLimited', '访问过于频繁']]) {
+      const app = coordinator();
+      const {page, close} = await fixture(browser, app, 1, {keepOpen: ['5201']});
+      await page.evaluate(prompt => {
+        document.querySelector('#results').addEventListener('click', () => {
+          setTimeout(() => { document.querySelector('#toast').textContent = '咨询失败，' + prompt; }, 150);
+        });
+      }, prompt);
+      await startPanel(page, ['5201', '5202']);
+      await page.waitForFunction(() => window.fixture.replies.includes('SITE_PUBLISH_WORKER_REPORT'), null, {timeout: 5000});
+      const result = await page.evaluate(() => window.fixture);
+      const report = result.sends.find(item => item.type === 'SITE_PUBLISH_WORKER_REPORT');
+      assert.equal(report.code, code);
+      assert.deepEqual(result.consulted, ['5201']);
+      assert.deepEqual(app.saved[PENDING].map(item => item.id), ['5201']);
+      const {status} = await app.session(report.runId)('STATUS');
+      assert.equal(code === 'rateLimited' ? status.paused : status.stopping, true);
+      assert.deepEqual(status.remainingIds, ['5202']);
+      await close();
+    }
   });
 });
 
@@ -599,12 +680,12 @@ test('five failures across three workers keep all 29 IDs available without flood
     for (const index of [0, 1, 2, 0, 1]) {
       const tab = app.created[index];
       const {id} = await call('WORKER_CLAIM', {}, tab.id);
-      await call('WORKER_REPORT', {id, ok: false, message: `未查到 SKC ${id}（暂无相关商品）`}, tab.id);
+      await call('WORKER_REPORT', {id, ok: false, message: `SKC ${id} 搜索小窗未打开`}, tab.id);
     }
     await page.locator('#wbSitePublishRoot [data-act="keep-failed"]').click();
     const log = await page.locator('#wbSitePublishRoot [data-role="log"]').textContent();
     assert.match(log, /连续失败 5 次/);
-    for (const id of ids.slice(0, 5)) assert.ok(log.includes(`未查到 SKC ${id}（暂无相关商品）`));
+    for (const id of ids.slice(0, 5)) assert.ok(log.includes(`SKC ${id} 搜索小窗未打开`));
     assert.ok(!log.includes(ids.at(-1)));
     assert.deepEqual((await page.locator('#wbsp-ids').inputValue()).split('\n'), ids);
   });
@@ -620,7 +701,7 @@ test('Chrome follows the official self-help flow, validates each SKC and recover
     assert.deepEqual(result.queried, ['4111', '4222', '4333', '4444']);
     assert.deepEqual(result.consulted, ['4111', '4222', '4444']);
     assert.deepEqual(result.steps, ['客服', '联系官方客服', '自助工具', '商品发布到站点', '发商品', '发商品',
-      '催加站链接过期', '自助工具', '商品发布到站点', '发商品', '关闭搜索', '发商品']);
+      '催加站链接过期', '自助工具', '商品发布到站点', '发商品']);
     const consultedGates = result.sends.filter(entry => entry.type === prefix + 'WORKER_GATE' && entry.phase === 'consult');
     assert.deepEqual(consultedGates.map(entry => entry.id), result.consulted);
     assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /未查到 SKC 4333（暂无相关商品）/);
@@ -658,7 +739,7 @@ test('Chrome US dry run preserves the global search and pressing Enter in panel 
   });
 });
 
-test('Chrome closes the wrong product dialog, falls back to typing and leaves a failed consultation pending', async () => {
+test('Chrome closes the wrong product dialog, falls back to typing and releases a rejected consultation', async () => {
   await withChrome(async browser => {
     const app = coordinator();
     const {page} = await fixture(browser, app, 1, {wrongFirst: true, fallback: true, failure: '6111'});
@@ -668,8 +749,9 @@ test('Chrome closes the wrong product dialog, falls back to typing and leaves a 
     assert.deepEqual(result.steps, ['客服', '联系官方客服', '发送：商品发布到站点', '关闭下架弹窗', '发送：商品发布到站点', '发商品']);
     assert.deepEqual(result.consulted, ['6111']);
     assert.equal(app.saved[HISTORY][0].ok, false);
-    assert.deepEqual(app.saved[PENDING].map(item => item.id), ['6111']);
-    assert.match(await page.locator('#wbSitePublishRoot [data-role="status-text"]').textContent(), /待核实 1/);
+    assert.deepEqual(app.saved[PENDING], []);
+    assert.match(app.saved[HISTORY][0].message, /已跳过.*咨询失败/);
+    assert.match(await page.locator('#wbSitePublishRoot [data-role="status-text"]').textContent(), /待核实 0/);
   });
 });
 

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, 
 import {
   ArrowLeftRight,
   CalendarDays,
+  Clock3,
   Upload,
   ArrowUpRight,
   AlertCircle,
@@ -33,7 +34,9 @@ import ProductStatus from './product-status';
 import ProductTracking from './product-tracking';
 import TrafficAccelerator from './traffic-accelerator';
 import SilentCollectorBar from './silent-collector-bar';
-import CollectorProgress, {FullCollectionButton, fullCollectionTask, useCollectorControl} from './collector-progress';
+import CollectorProgress, {
+  FullCollectionButton, fullCollectionTask, latestCollectionEnd, useCollectionEnd, useCollectorControl,
+} from './collector-progress';
 import MingyueSnowfall, {type SnowDensity} from './mingyue-snowfall';
 import MingyueScenery from './mingyue-scenery';
 import {RabbitGuide, RabbitStage, useMingyueDialog} from './mingyue-rabbit';
@@ -74,12 +77,16 @@ function WorkspaceStoreRow({mall, clientId, localCollection, shopSwitcher, child
   const control = useCollectorControl();
   const [detailsMall, setDetailsMall] = useState('');
   const task = fullCollectionTask(control?.commands || [], mall);
+  const lastSync = useCollectionEnd(latestCollectionEnd(control, mall));
   const expanded = Boolean(task && detailsMall === mall);
 
   return <>
     <div className="workspace-store-row">
       {children}
       <div className="workspace-store-actions">
+        {lastSync && <time className="collection-last" title={lastSync.title}>
+          <Clock3 size={14} aria-hidden="true"/>最近采集 {lastSync.time} · {lastSync.relative}
+        </time>}
         {!localCollection && <FullCollectionButton mall={mall} clientId={clientId}/>}
         {task && <Button type="button" variant="outline" size="sm"
           aria-expanded={expanded} aria-controls="workspace-collection-progress"

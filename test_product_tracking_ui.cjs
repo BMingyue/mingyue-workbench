@@ -551,6 +551,23 @@ async function run() {
     assert.deepEqual(await nav.getByRole('button').allTextContents(), ['巡店预警', '单品追踪', '数据分析']);
     await button(nav, '单品追踪').click();
     await row('5103').waitFor();
+    const trackingPriceCard = tracking.getByRole('region', {name: '全店每日出单价'});
+    await trackingPriceCard.getByRole('button', {name: /查看历史出单价/}).click();
+    const historyDialog = page.getByRole('dialog', {name: '全店每日出单价历史', exact: true});
+    await historyDialog.waitFor();
+    await historyDialog.getByRole('button', {name: '近 7 天', exact: true}).click();
+    await historyDialog.getByRole('button', {name: '近 30 天', exact: true}).waitFor();
+    await historyDialog.getByRole('columnheader', {name: '真实订单均出单价', exact: true}).waitFor();
+    await historyDialog.locator('.recharts-line-curve').first().waitFor({state: 'attached'});
+    await historyDialog.locator('tbody tr').last().click();
+    await historyDialog.getByText(new RegExp(day(-2) + ' 单日明细')).waitFor();
+    await historyDialog.getByLabel('查看指定日期出单价').fill('2025-01-01');
+    await historyDialog.getByText(/2025-01-01.*暂无采集到的出单价记录/).waitFor();
+    await historyDialog.getByLabel('查看指定日期出单价').fill(day(-1));
+    await historyDialog.getByText(new RegExp(day(-1) + ' 单日明细')).waitFor();
+    await page.keyboard.press('Escape');
+    await historyDialog.waitFor({state: 'hidden'});
+    console.log('通过：单品追踪全店每日出单价历史弹窗、区间切换、指定日期与表格切日。');
     if (process.env.WB_SHARE_TEST) {
       const refreshPayments = async sample => {
         paymentSample = sample;

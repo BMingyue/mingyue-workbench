@@ -15,6 +15,73 @@ let pending: Promise<void> | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 export const isCollecting = (task: Row) => ['queued','running'].includes(task.status);
+const beijingClock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23',
+});
+
+function endTimestamp(value: unknown) {
+  const stamp = typeof value === 'number' ? value
+    : typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:[T ]|$)/.test(value) ? Date.parse(value) : NaN;
+  return stamp > 0 && Number.isFinite(new Date(stamp).getTime()) ? stamp : 0;
+}
+
+function taskEnd(task: Row) {
+  if (!['finished', 'partial', 'failed', 'cancelled'].includes(task.status)) return 0;
+  return endTimestamp(task.endedAt) || endTimestamp(task.finished_at) || endTimestamp(task.updated_at);
+}
+
+export function latestCollectionEnd(control: Row | null, mall: string) {
+  if (!mall || !control) return 0;
+  let latest = 0;
+  for (const task of control.commands || []) {
+    if (task.mall_id === mall) latest = Math.max(latest, taskEnd(task));
+  }
+  for (const client of Object.values<Row>(control.clients || {})) {
+    if (client.mall_id !== mall || !client.auto_state) continue;
+    const state = client.auto_state;
+    latest = Math.max(latest, endTimestamp(state.flow_finished_at), endTimestamp(state.accelerator_finished_at),
+      endTimestamp(state.product_finished_at), endTimestamp(state.ads_finished_at));
+  }
+  return latest;
+}
+
+export function formatCollectionEnd(value: string | number, now = Date.now()) {
+  const stamp = endTimestamp(value);
+  if (!stamp) return null;
+  const title = beijingClock.format(stamp);
+  const date = title.slice(0, 10);
+  const prefix = date === beijingClock.format(now).slice(0, 10) ? ''
+    : date === beijingClock.format(now - 86400000).slice(0, 10) ? '昨天 ' : date.slice(5) + ' ';
+  const minutes = Math.max(0, Math.floor((now - stamp) / 60000));
+  const hours = Math.floor(minutes / 60);
+  const relative = minutes === 0 ? '刚刚结束'
+    : minutes < 60 ? minutes + ' 分钟前结束'
+    : hours < 24 ? hours + ' 小时' + (minutes % 60 ? ' ' + minutes % 60 + ' 分钟' : '') + '前结束'
+    : Math.floor(hours / 24) + ' 天前结束';
+  return {title, time: prefix + title.slice(11, 16), relative};
+}
+
+export function useCollectionEnd(stamp: number) {
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    if (!stamp) return;
+    let interval: number | undefined;
+    function tick() { refresh(Date.now()); }
+    function resume() {
+      window.clearInterval(interval);
+      if (document.hidden) return;
+      tick();
+      interval = window.setInterval(tick, 30000);
+    }
+    resume();
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [stamp]);
+  return formatCollectionEnd(stamp);
+}
 export const collectionPercent = (task?: Row) =>
   Math.max(0, Math.min(100, Number(task?.progress_state?.percent ?? task?.progress ?? 0) || 0));
 export const FULL_COLLECTION_TITLE = '一次并行采集在售商品、活动、加速器、流量、广告推广与订单出单价';
@@ -161,6 +228,8 @@ export default function CollectorProgress({task}: {task:Row}) {
   const runningStages = stages.filter(stage => stage.status === 'running' || runningKeys.includes(stage.key));
   const parallel = task.status === 'running' && runningStages.length > 1;
   const running = isCollecting(task);
+  const finished = task.status === 'finished';
+  const end = useCollectionEnd(taskEnd(task));
   const retry = ['partial','failed'].includes(task.status);
   const cancelling = task.status === 'running' && Boolean(progress.cancel_requested || task.cancel_requested);
   useEffect(() => {
@@ -195,7 +264,8 @@ export default function CollectorProgress({task}: {task:Row}) {
       <span><MingyueNumber value={Math.round(percent)} />%</span></div>
     <div className="task-progress" role="progressbar" aria-label="采集完成进度" aria-valuemin={0}
       aria-valuemax={100} aria-valuenow={percent}><i style={{'--collector-percent':percent + '%'} as CSSProperties} /></div>
-    {parallel ? <div className="collector-parallel">
+    {finished ? <p>{task.message || (stages.length ? `全部 ${stages.length} 步同步完成` : '同步完成')}</p>
+    : parallel ? <div className="collector-parallel">
       <p>并行采集中：{runningStages.map(stage => stage.label || stage.key).join(' · ')}</p>
       <ul aria-label="并行采集阶段">
         {runningStages.map(stage => <li key={stage.key}>
@@ -217,10 +287,13 @@ export default function CollectorProgress({task}: {task:Row}) {
         <span className={stageDisplay[stage.status] ? 'collector-stage-status' : 'sr-only'}> · {status}</span>
       </span>;
     })}</div>
-    {progress.elapsed_sec != null && <small>已用 {duration(progress.elapsed_sec)}
-      {running && progress.eta_sec != null && ` · 预计剩余 ${duration(progress.eta_sec)}`}</small>}
+    {(end || progress.elapsed_sec != null) && <div className="collector-timing">
+      {end && <time title={end.title}>{finished ? '完成于' : '结束于'} {end.time}（{end.relative}）</time>}
+      {progress.elapsed_sec != null && <small>已用 {duration(progress.elapsed_sec)}
+        {running && progress.eta_sec != null && ` · 预计剩余 ${duration(progress.eta_sec)}`}</small>}
+    </div>}
     {stages.filter(stage => stage.error || stage.status === 'failed' || progress.failed_stages?.includes(stage.key)).map(stage => <p key={stage.key} role="alert">{stage.label} · {stage.error || stage.summary || '此步骤未完成'}</p>)}
-    {task.message && task.message !== progress.stage_label && progress.stage_label && <small>{task.message}</small>}
+    {!finished && task.message && task.message !== progress.stage_label && progress.stage_label && <small>{task.message}</small>}
     {awaitingProgress && <small>暂未收到插件新进度，如已刷新或重载扩展可点「取消任务」</small>}
     {running && <Button size="sm" variant="outline" disabled={busy || (cancelling && !canForceStop)}
       onClick={()=>act('cancel', canForceStop)}>

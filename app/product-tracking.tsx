@@ -6,6 +6,7 @@ import {Fold} from './task-controls';
 import {batchSearchHint, batchSearchPlaceholder, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery, skuSearchFields} from './batch-search';
 import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {Button} from '@/components/ui/button';
+import {Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis} from 'recharts';
 import {CategorySelect, matchesCategory, useCategoryFilter} from './category-filter';
 import {BatchSelectionTools, useBatchSelection} from './batch-selection';
 import CollectorProgress, {collectionPercent, FullCollectionButton, isCollecting, useCollectorControl, wakeCollector} from './collector-progress';
@@ -53,6 +54,168 @@ function priceDelta(amount: number | null, pct: number | null) {
   </span>;
 }
 
+function HistoryPriceTooltip({active, payload}: {active?: boolean; payload?: Array<{payload?: TrackingOverview['storeDailyPriceSeries'][number]}>}) {
+  const row = payload?.[0]?.payload;
+  if (!active || !row) return null;
+  return <div className="tt-ads-tooltip tracking-chart-tooltip">
+    <strong>{row.date}</strong>
+    <dl>
+      <div><dt>真实订单均出单价</dt><dd>{money(row.avgOrderPrice)}</dd></div>
+      <div><dt>全域申报价均单价</dt><dd>{money(row.adsAvgOrderPrice)}</dd></div>
+      <div><dt>已观察订单</dt><dd>{row.observedOrderCount ?? '—'}</dd></div>
+      <div><dt>有供货价 / 出单款</dt><dd>{row.orderCount ?? '—'} / {row.activeSpuCount ?? '—'}</dd></div>
+    </dl>
+  </div>;
+}
+
+function StoreDailyPriceHistory({overview}: {overview: TrackingOverview}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const series = overview.storeDailyPriceSeries || [];
+  const [isOpen, setIsOpen] = useState(false);
+  const [preset, setPreset] = useState<'7'|'14'|'30'|'90'|'all'>('30');
+  const [onlyPrices, setOnlyPrices] = useState(true);
+  const [selected, setSelected] = useState('');
+  const ordered = useMemo(() => [...series].sort((a, b) => a.date.localeCompare(b.date)), [series]);
+  const pricedRows = useMemo(
+    () => ordered.filter(row => row.avgOrderPrice != null || row.adsAvgOrderPrice != null),
+    [ordered],
+  );
+  const latest = pricedRows.at(-1)?.date || ordered.at(-1)?.date || '';
+  const visible = useMemo(() => {
+    const source = onlyPrices ? pricedRows : ordered;
+    if (preset === 'all') return source;
+    return source.slice(-Number(preset));
+  }, [ordered, pricedRows, onlyPrices, preset]);
+  const priorByDate = useMemo(() => {
+    const map = new Map<string, {avgOrderPrice: number | null; adsAvgOrderPrice: number | null}>();
+    let prevReal: number | null = null;
+    let prevAds: number | null = null;
+    for (const row of ordered) {
+      map.set(row.date, {avgOrderPrice: prevReal, adsAvgOrderPrice: prevAds});
+      if (row.avgOrderPrice != null) prevReal = row.avgOrderPrice;
+      if (row.adsAvgOrderPrice != null) prevAds = row.adsAvgOrderPrice;
+    }
+    return map;
+  }, [ordered]);
+  const activeDate = selected || latest;
+  const active = ordered.find(row => row.date === activeDate);
+  const prior = active ? priorByDate.get(active.date) : undefined;
+  const change = (value: number | null | undefined, previous: number | null | undefined) => {
+    if (value == null || previous == null) return null;
+    const amount = Math.round((value - previous) * 100) / 100;
+    const pct = previous ? Math.round(((value - previous) / previous) * 10000) / 100 : null;
+    return {amount, pct};
+  };
+  const dayAverage = (days: number, field: 'avgOrderPrice'|'adsAvgOrderPrice') => {
+    const rows = ordered.filter(row => row.date <= activeDate && row[field] != null).slice(-days);
+    return rows.length ? rows.reduce((sum, row) => sum + Number(row[field]), 0) / rows.length : null;
+  };
+  const open = () => {
+    setIsOpen(true);
+    if (dialogRef.current && !dialogRef.current.open) dialogRef.current.showModal();
+  };
+  const close = () => {
+    dialogRef.current?.close();
+    setIsOpen(false);
+  };
+  const selectDate = (date: string) => {
+    setSelected(date);
+    if (date && ordered.some(row => row.date === date) && !visible.some(row => row.date === date)) setPreset('all');
+  };
+  const realChange = active ? change(active.avgOrderPrice, prior?.avgOrderPrice) : null;
+  const adsChange = active ? change(active.adsAvgOrderPrice, prior?.adsAvgOrderPrice) : null;
+  const totalCount = onlyPrices ? pricedRows.length : ordered.length;
+  const compactDelta = (delta: {amount: number; pct: number | null} | null) => {
+    if (!delta) return null;
+    const sign = delta.amount > 0 ? '+' : delta.amount < 0 ? '−' : '';
+    const tone = delta.amount > 0 ? 'gold' : delta.amount < 0 ? 'jade' : undefined;
+    return <span className="tracking-history-delta" data-tone={tone}>
+      {sign}{money(Math.abs(delta.amount))}
+    </span>;
+  };
+  return <>
+    <button type="button" className="tracking-history-entry" onClick={open}>
+      查看历史出单价 <small>已记录 {pricedRows.length || series.length} 天</small>
+    </button>
+    <dialog ref={dialogRef} className="tracking-history-dialog" aria-labelledby="tracking-history-title"
+      onClose={event => { if (!event.currentTarget.open) setIsOpen(false); }}
+      onClick={event => {if (event.target === event.currentTarget) close();}}>
+      {isOpen && <div className="tracking-history-shell">
+        <div className="tracking-history-header">
+          <div><h2 id="tracking-history-title">全店每日出单价历史</h2><p>北京时间 · 已采集 {pricedRows.length} 天有效出单价记录（点击图表或表格切换任意日期）</p></div>
+          <button type="button" aria-label="关闭历史出单价" onClick={close}>×</button>
+        </div>
+        <div className="tracking-history-toolbar">
+          <div className="tracking-history-presets" role="group" aria-label="历史出单价时间范围">
+            {(['7','14','30','90','all'] as const).map(value => <button key={value} type="button"
+              aria-pressed={preset === value} onClick={() => setPreset(value)}>
+              {value === 'all' ? `全部已采（${totalCount} 天）` : `近 ${value} 天`}
+            </button>)}
+          </div>
+          <label>查看指定日期 <input type="date" aria-label="查看指定日期出单价" value={selected}
+            onChange={event => selectDate(event.target.value)}/></label>
+          <label className="tracking-history-check"><input type="checkbox" checked={onlyPrices}
+            onChange={event => setOnlyPrices(event.target.checked)}/>仅看有出单价日期</label>
+        </div>
+        {!active ? <p className="tracking-history-empty" role="status">
+          {selected ? `该日期（${selected}）暂无采集到的出单价记录。` : '该店暂无每日出单价记录。'}
+        </p> : <section className="tracking-history-detail" aria-label="所选日期单日明细">
+          <h3>{active.date} 单日明细</h3>
+          <div className="tracking-history-measures">
+            <article><h4>真实订单均出单价</h4>
+              <div className="tracking-history-value"><strong>{money(active.avgOrderPrice)}</strong>
+                {realChange && priceDelta(realChange.amount, realChange.pct)}</div>
+              <small>最低～最高 {active.minOrderPrice == null && active.maxOrderPrice == null ? '—' : `${money(active.minOrderPrice)} ～ ${money(active.maxOrderPrice)}`} · 有供货价 {active.orderCount ?? '—'} 单 / 观察 {active.observedOrderCount ?? '—'} 单 · {active.unitCount ?? '—'} 件 · {active.activeSpuCount ?? '—'} 款</small>
+            </article>
+            <article><h4>全域申报价均单价</h4>
+              <div className="tracking-history-value"><strong>{money(active.adsAvgOrderPrice)}</strong>
+                {adsChange && priceDelta(adsChange.amount, adsChange.pct)}</div>
+              <small>全域订单 {active.adsOrderCount ?? '—'} · 全域销售额 {money(active.adsSalesAmount)}</small>
+            </article>
+          </div>
+          <small className="tracking-history-ref">截至 {active.date} 参考均值 · 真实近7日 {money(dayAverage(7, 'avgOrderPrice'))} · 真实近30日 {money(dayAverage(30, 'avgOrderPrice'))} · 全域近7日 {money(dayAverage(7, 'adsAvgOrderPrice'))}</small>
+        </section>}
+        <div className="tracking-history-chart" aria-label="每日出单价趋势图">
+          {visible.length ? <ResponsiveContainer width="100%" height={250}><ComposedChart data={visible} margin={{top: 8, right: 6, bottom: 6, left: 0}} onClick={event => {
+            const date = ((event as any)?.activePayload?.[0]?.payload as {date?: string} | undefined)?.date;
+            if (date) selectDate(date);
+          }}>
+            <CartesianGrid vertical={false} stroke="var(--moon-hairline)" strokeDasharray="3 4"/>
+            <XAxis dataKey="date" tickFormatter={value => String(value).slice(5)} minTickGap={20} stroke="var(--ink-muted)"/>
+            <YAxis yAxisId="price" tickFormatter={value => '¥' + value} width={52} stroke="var(--ink-muted)"/>
+            <YAxis yAxisId="count" orientation="right" allowDecimals={false} width={38} stroke="var(--ink-muted)"/>
+            <Tooltip content={<HistoryPriceTooltip />} cursor={{fill: 'var(--celadon-soft)'}}/>
+            <Legend/>
+            <Bar yAxisId="count" dataKey="observedOrderCount" name="已观察订单数" maxBarSize={24} radius={[4, 4, 0, 0]}
+              fill="var(--ink-muted)" fillOpacity={0.32} isAnimationActive={false} cursor="pointer"/>
+            <Line yAxisId="price" type="monotone" dataKey="avgOrderPrice" name="真实订单均出单价" stroke="var(--celadon)"
+              strokeWidth={2.2} isAnimationActive={false} dot={{r: 2.5}}/>
+            <Line yAxisId="price" type="monotone" dataKey="adsAvgOrderPrice" name="全域申报价均单价" stroke="var(--patrol-amber)"
+              strokeWidth={2.2} strokeDasharray="5 3" isAnimationActive={false} dot={{r: 2.5}}/>
+          </ComposedChart></ResponsiveContainer> : <p role="status">当前时间范围暂无采集到的出单价记录</p>}
+        </div>
+        <div className="tracking-history-table-wrap">
+          <table><thead><tr><th>日期</th><th>真实订单均出单价</th><th>单价区间</th><th>订单 / 件数 / 出单款数</th><th>全域申报价均单价</th><th>全域单数</th></tr></thead>
+            <tbody>{[...visible].reverse().map(row => {
+              const rowPrior = priorByDate.get(row.date);
+              const rowRealDelta = change(row.avgOrderPrice, rowPrior?.avgOrderPrice);
+              const rowAdsDelta = change(row.adsAvgOrderPrice, rowPrior?.adsAvgOrderPrice);
+              return <tr key={row.date} data-selected={row.date === activeDate} onClick={() => selectDate(row.date)}>
+                <td>{row.date}</td>
+                <td>{money(row.avgOrderPrice)} {compactDelta(rowRealDelta)}</td>
+                <td>{row.minOrderPrice == null && row.maxOrderPrice == null ? '—' : `${money(row.minOrderPrice)} ～ ${money(row.maxOrderPrice)}`}</td>
+                <td>{row.orderCount ?? '—'} / {row.unitCount ?? '—'} / {row.activeSpuCount ?? '—'}</td>
+                <td>{money(row.adsAvgOrderPrice)} {compactDelta(rowAdsDelta)}</td>
+                <td>{row.adsOrderCount ?? '—'}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+      </div>}
+    </dialog>
+  </>;
+}
+
 function Summary({overview}: {overview: TrackingOverview}) {
   const {products, storePriceSummary: price, declineWindowCoverage: coverage} = overview;
   const hot = products.filter(p => p.isHot);
@@ -60,7 +223,7 @@ function Summary({overview}: {overview: TrackingOverview}) {
   const sold = fresh.filter(p => p.totalOrders > 0).length;
   return <div className="tracking-metrics">
     <section className="tracking-paper tracking-price" aria-label="全店每日出单价">
-      <h3>全店每日出单价</h3>
+      <div className="tracking-price-title"><h3>全店每日出单价</h3><StoreDailyPriceHistory overview={overview}/></div>
       <div><span title="已定价订单的供货成交额 ÷ 对应件数">真实订单均出单价</span><strong>今日 {money(price.todayAvgOrderPrice)}</strong>{priceDelta(price.changeAmount, price.changePct)}</div>
       <small>昨日 {money(price.yesterdayAvgOrderPrice)} · 近7日 {money(price.avgOrderPrice7d)}</small>
       <div><span title="全域推广日报净成交额 ÷ 对应订单数">全域申报价均单价</span><strong>今日 {money(price.adsTodayAvgOrderPrice)}</strong>{priceDelta(price.adsChangeAmount, price.adsChangePct)}</div>

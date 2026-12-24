@@ -239,7 +239,9 @@ async function openPage(t, {rejectFirstExport = false, statusFixtures = {}, auto
   await page.getByRole('navigation', {name: '工作板块', exact: true}).getByRole('button', {name: '维护', exact: true}).click();
   await page.getByRole('navigation', {name: '板块工具', exact: true}).getByRole('button', {name: '商品状态', exact: true}).click();
   await page.getByRole('button', {name:'展开进阶筛选'}).click();
-  await page.getByRole('group', {name: '加站时间筛选', exact: true}).waitFor();
+  const joinGroup = page.getByRole('group', {name: '加站时间筛选', exact: true});
+  await joinGroup.waitFor();
+  await joinGroup.getByRole('button', {name: /加站时间 · 北京时间/}).click();
   return {page, errors, writes, presetReads};
 }
 
@@ -787,16 +789,17 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   const {page, errors, writes} = await openPage(t);
   const shop = page.getByLabel('商品状态店铺', {exact: true});
   await shop.selectOption('444');
-  const prices = page.getByRole('group', {name: '价格筛选', exact: true});
+  const prices = page.getByRole('group', {name: '调价进度筛选', exact: true});
+  const declared = page.getByRole('group', {name: '申报价筛选', exact: true});
   const chip = label => prices.getByRole('button', {name: new RegExp('^' + label + '（\\d+个）$')});
   const result = page.getByLabel('类目筛选结果', {exact: true});
   const count = size => result.getByText(new RegExp('符合筛选 ' + size + ' /')).waitFor();
   const visibleSpus = () => page.locator('tr[data-spu-id]').evaluateAll(rows => rows.map(row => row.dataset.spuId));
-  const min = prices.getByLabel('最低申报价');
-  const max = prices.getByLabel('最高申报价');
+  const min = declared.getByLabel('最低申报价');
+  const max = declared.getByLabel('最高申报价');
   await count(14);
   assert.deepEqual(await prices.locator('button.site-join-chip').allTextContents(), [
-    '未调价（5个）', '调价后·可报活动（2个）', '调价后·仅裸跑（1个）',
+    '未调价待降价对齐5', '调价后·可报活动已达活动档2', '调价后·仅裸跑仅裸跑档位1',
   ]);
   await page.locator('tr[data-spu-id="44111"] .tag.green').getByText('双扶持运行中', {exact: true}).waitFor();
   await page.locator('tr[data-spu-id="44112"] .tag.green').getByText('流量长期加速·已豁免', {exact: true}).waitFor();
@@ -820,7 +823,7 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   await max.fill('109');
   await count(2);
   assert.equal(await page.getByLabel('选择商品状态 SPU 44101').isChecked(), false);
-  assert.equal(await chip('未调价').textContent(), '未调价（2个）');
+  assert.equal(await chip('未调价').textContent(), '未调价待降价对齐2');
   const mixed = page.locator('tr[data-spu-id="44102"]');
   await mixed.getByText('申报价：¥56.00 ～ ¥125.00 · 待降价对齐').waitFor();
   await mixed.getByText('3 个规格 · 展开').click();
@@ -828,19 +831,19 @@ test('price tiers, alignment and overlapping ranges combine with other product f
   await mixed.getByText('标准裸跑价：¥80.00', {exact: false}).first().waitFor();
 
   await min.fill('111');
-  await prices.getByRole('alert').getByText('最低申报价不能高于最高申报价。').waitFor();
+  await declared.getByRole('alert').getByText('最低申报价不能高于最高申报价。').waitFor();
   await count(0);
-  await prices.getByRole('button', {name: '清空价格'}).click();
-  await count(14);
+  await declared.getByRole('button', {name: '清空申报价'}).click();
+  await count(5);
   assert.equal(await min.inputValue(), '');
   assert.equal(await max.inputValue(), '');
-  assert.equal(await chip('未调价').getAttribute('aria-pressed'), 'false');
+  assert.equal(await chip('未调价').getAttribute('aria-pressed'), 'true');
   await chip('调价后·可报活动').click();
   await count(2);
   const time = page.getByRole('group', {name: '加站时间筛选'});
   await time.getByRole('button', {name: '2026-11-28（2个）', exact: true}).click();
   await count(0);
-  assert.equal(await chip('调价后·可报活动').textContent(), '调价后·可报活动（0个）');
+  assert.equal(await chip('调价后·可报活动').textContent(), '调价后·可报活动已达活动档0');
   await page.getByRole('button', {name: '清除筛选', exact: true}).click();
   await count(14);
   await page.locator('tr[data-spu-id="44104"]').getByText('整款跳过，待人工处理', {exact: true}).waitFor();

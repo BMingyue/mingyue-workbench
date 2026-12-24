@@ -65,6 +65,14 @@
   inset-block: 17px;
   background: var(--moon-hairline);
 }
+@media (min-width: 1051px) and (max-width: 1250px) {
+  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-new-launch']) .patrol-pulse-card {
+    padding-inline: 10px 20px;
+  }
+  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-new-launch']) .patrol-pulse-label::before {
+    display: none;
+  }
+}
 .patrol-shortcuts {
   display: flex;
   align-items: center;
@@ -213,8 +221,16 @@
   .patrol-scroll .patrol-pulse-card { padding: 13px; gap: 4px; }
   .patrol-scroll .patrol-pulse-number { font-size: 28px; }
   .patrol-scroll .patrol-pulse-card::after { display: none; }
-  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-inventory']) .patrol-pulse-card:nth-child(3)::before { content: none; }
-  .patrol-scroll .patrol-pulse-card:nth-last-child(4) ~ .patrol-pulse-card:nth-child(n+3) { box-shadow: inset 0 1px var(--moon-hairline); }
+  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-inventory'], [aria-controls='patrol-new-launch'])
+    .patrol-pulse-card:nth-child(odd)::before { content: none; }
+  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-inventory'], [aria-controls='patrol-new-launch'])
+    .patrol-pulse-card:nth-child(n+3) { box-shadow: inset 0 1px var(--moon-hairline); }
+}
+@media (min-width: 801px) and (max-width: 1050px) {
+  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-new-launch']) .patrol-pulse-card:nth-child(n+4) {
+    box-shadow: inset 0 1px var(--moon-hairline);
+  }
+  .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-new-launch']) .patrol-pulse-card:nth-child(4)::before { content: none; }
 }
 @media (max-width: 560px) {
   .patrol-scroll .deadline-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }

@@ -219,6 +219,10 @@
   function pauseForRateLimit(run) {
     if (!run || run.stopping || run.done) return;
     run.rateLimitHits = (run.rateLimitHits || 0) + 1;
+    if (run.rateLimitHits >= 6) {
+      stop(run, '平台连续限流 6 次，已安全停止，请稍后重试');
+      return;
+    }
     const cooldownMs = run.rateLimitHits <= 1 ? 3000 : run.rateLimitHits === 2 ? 6000 : 10000;
     run.paused = true;
     run.cooldownUntil = Date.now() + cooldownMs;
@@ -391,7 +395,6 @@
       const detail = String(message.message || '平台提示繁忙').slice(0, 120);
       addLog(run, `窗口 #${worker.index} · ${claim.id}：${detail}，尚未申请下架，已放回队列`);
       pauseForRateLimit(run);
-      if (run.rateLimitHits >= 6) stop(run, '平台连续限流 6 次，已安全停止，请稍后重试');
       await finishIfReady(run);
       return {ok: true, status: snapshot(run)};
     }
@@ -404,12 +407,14 @@
       return {status: snapshot(run)};
     }
     const success = Boolean(message.ok && claim.noRetry);
+    const skipped = !message.ok && message.code === 'skipped';
+    const releaseLock = success || (skipped && claim.noRetry);
     const description = String(message.message || (success ? '提交成功' : '流程失败')).slice(0, 300);
     if (!run.dryRun) {
       const {history, pending} = await records();
       const record = {id: claim.id, ok: success, message: description, at: new Date().toISOString(), mallId: run.mallId};
       const newHistory = mergeHistory(history, [record]);
-      const newPending = success ? pending.filter(item => item.id !== claim.id) : pending;
+      const newPending = releaseLock ? pending.filter(item => item.id !== claim.id) : pending;
       const changes = {[HISTORY]: newHistory, [PENDING]: newPending};
       if (success) changes[successKey(claim.id)] = true;
       await chrome.storage.local.set(changes);
@@ -421,15 +426,19 @@
       run.failures = 0;
       run.rateLimitHits = 0;
       worker.failures = 0;
+    } else if (skipped) {
+      run.failedIds.push(claim.id);
+      run.rateLimitHits = 0;
+    } else if (message.code === 'rateLimited') {
+      // The submission lock stays in place. Only the rate-limit policy counts this hit.
+      run.pendingIds.push(claim.id);
+      pauseForRateLimit(run);
     } else {
       (claim.noRetry ? run.pendingIds : run.failedIds).push(claim.id);
       run.failures += 1;
       worker.failures += 1;
       if (message.code === 'disconnected') stop(run, '客服连接断开，已安全停止');
       if (message.code === 'shopChanged') stop(run, '店铺发生变化，已安全停止');
-      if (message.code === 'rateLimited' && !run.stopping) {
-        pauseForRateLimit(run);
-      }
       if (run.failures >= 5) stop(run, '连续失败 5 次，已安全停止');
       if (worker.failures >= 3 || message.code === 'dialogPending') await retire(run, worker, '连续失败或存在待核实弹窗');
     }

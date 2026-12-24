@@ -520,12 +520,12 @@
       await runMessage('SITE_PUBLISH_WORKER_REPORT', {
         runId, id: claim.id, ok: !error, message: error?.message || (dryRun ? dryCompleteText : '已发送咨询'), code: error?.code || ''
       });
-      if (dryRun && !error) {
+      if (dryRun && (!error || error.code === 'skipped')) {
         if (workerMode) {
           const retained = new URL(location.href);
           retained.searchParams.set(DRY_COMPLETE, '1');
           history.replaceState(history.state, '', retained);
-          updateStatus(dryCompleteText);
+          updateStatus(error?.message || dryCompleteText);
         }
         return;
       }
@@ -807,10 +807,10 @@
   }
 
   function assertPlatformReady() {
-    const limited = notices(/请求过于频繁|操作过于频繁|操作频繁|系统繁忙|请求频繁/)[0];
-    if (limited) throw Object.assign(Error(normalizedText(limited)), {code: 'rateLimited'});
     const disconnected = notices(/客服连接断开|客服已断开|服务不可用/)[0];
     if (disconnected) throw Object.assign(Error(normalizedText(disconnected)), {code: 'disconnected'});
+    const limited = notices(/(?:访问|请求|操作)(?:过于|太|过)?频繁|系统繁忙/)[0];
+    if (limited) throw Object.assign(Error(normalizedText(limited)), {code: 'rateLimited'});
   }
 
   async function openSearch() {
@@ -842,6 +842,10 @@
     throw Error('客服打开了其他商品表单，请稍后重试');
   }
 
+  function skipped(message) {
+    return Object.assign(Error(`已跳过：${message}`), {code: 'skipped', noRetry: true});
+  }
+
   async function submitOne(id, dryRun) {
     await waitWhilePaused();
     if (state.stopping) throw stopped();
@@ -853,34 +857,36 @@
     const priorRows = new Map(resultRows(dialog).map(({row}) => [row, normalizedText(row)]));
     const priorEmpty = new Map(emptyResults(dialog).map(element => [element, normalizedText(element)]));
     safeClick(query);
-    const queriedAt = Date.now();
     let sawLoading = false;
+    let settledAt = 0;
+    const currentQuery = () => findSkcSearchDialog() === dialog && searchControls(dialog)?.input.value === id;
+    const missing = () => {
+      if (!currentQuery()) throw Error('查询时 SKC 搜索窗或编号已变化，请重试');
+      return {notFound: normalizedText(emptyResults(dialog)[0]) || '无精确匹配行'};
+    };
     const result = await waitFor(() => {
+      assertShop();
       if (!isVisible(dialog)) return null;
+      for (const element of priorEmpty.keys()) {
+        if (!isVisible(element)) priorEmpty.delete(element);
+      }
       if (isLoading(dialog)) {
         sawLoading = true;
+        settledAt = 0;
         return null;
       }
-      if (findSkcSearchDialog() !== dialog || searchControls(dialog)?.input.value !== id) return null;
-      const elapsed = Date.now() - queriedAt;
+      if (!currentQuery()) return null;
+      if (!settledAt) settledAt = Date.now();
+      // A previous query may have returned the next SKC as a secondary result.
       const match = resultRows(dialog).find(({row}) => rowMatches(row, id) &&
-        (sawLoading || priorRows.get(row) !== normalizedText(row) || elapsed >= 500));
+        priorRows.get(row) !== normalizedText(row));
       if (match) return match;
-      // Some responses reuse the exact same empty node without showing a spinner.
-      const empty = emptyResults(dialog).find(element =>
-        sawLoading || priorEmpty.get(element) !== normalizedText(element) || elapsed >= 900);
-      return empty ? {notFound: normalizedText(empty)} : null;
-    }, 12000, `查询 SKC ${id} 后未收到匹配结果`);
+      const empty = emptyResults(dialog).find(element => priorEmpty.get(element) !== normalizedText(element));
+      if (empty) return {notFound: normalizedText(empty)};
+      return sawLoading && Date.now() - settledAt >= 1200 ? missing() : null;
+    }, 5000, null, {onTimeout: missing});
     if (result.notFound) {
-      const message = `未查到 SKC ${id}（${result.notFound}）`;
-      try {
-        await closePopup(dialog, '查询无结果后的 SKC 搜索窗');
-      } catch (error) {
-        if (error.code || state.stopping) throw error;
-        const reusable = findSkcSearchDialog() === dialog && usable(searchControls(dialog)?.query) && !isLoading(dialog);
-        throw Error(`${message}，${reusable ? 'SKC 搜索窗未关闭，可继续查询' : error.message}`);
-      }
-      throw Error(message);
+      throw skipped(`未查到 SKC ${id}（${result.notFound}）`);
     }
     if (dryRun) return 'dry-run';
 
@@ -899,16 +905,12 @@
       const previousFailures = new Map(notices(FAILURE_TOAST).map(element => [element, normalizedText(element)]));
       const previousCards = chatCardCount(id);
       safeClick(consultButton, sameResult);
-      let closedAt = 0;
       await waitFor(() => {
         assertShop();
         const failure = notices(FAILURE_TOAST).find(element => previousFailures.get(element) !== normalizedText(element));
-        if (failure) throw Error(normalizedText(failure));
-        if (chatCardCount(id) > previousCards) return true;
-        if (isVisible(dialog) || findSkcSearchDialog()) closedAt = 0;
-        else if (!closedAt) closedAt = Date.now();
-        return closedAt !== 0 && Date.now() - closedAt >= 240;
-      }, 15000, '点击“咨询”后未收到明确结果，请人工核实', {observing: true});
+        if (failure) throw skipped(normalizedText(failure));
+        return !isVisible(dialog) || chatCardCount(id) > previousCards;
+      }, 500, null, {observing: true, onTimeout: () => true});
     } catch (error) {
       error.noRetry = true;
       throw error;
@@ -1059,9 +1061,9 @@
     }
   }
 
-  async function waitFor(predicate, timeoutMs, errorMessage, {observing = false} = {}) {
+  async function waitFor(predicate, timeoutMs, errorMessage, {observing = false, onTimeout} = {}) {
     let deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    while (true) {
       if (!observing) {
         if (state.paused) {
           const pausedAt = Date.now();
@@ -1073,8 +1075,11 @@
       assertPlatformReady();
       const value = predicate();
       if (value) return value;
-      await sleep(60);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(60, remaining));
     }
+    if (onTimeout) return onTimeout();
     throw new Error(errorMessage || '等待页面响应超时');
   }
 

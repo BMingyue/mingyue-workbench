@@ -2,15 +2,10 @@
 import { useState } from 'react';
 import { VolumeX } from 'lucide-react';
 
-import CollectorProgress, {FullCollectionButton, useCollectorControl, wakeCollector, mallClient} from './collector-progress';
+import CollectorProgress, {
+  FullCollectionButton, latestCollectionEnd, useCollectionEnd, useCollectorControl, wakeCollector, mallClient,
+} from './collector-progress';
 type Row = Record<string, any>;
-
-const stamp = (v?: string) => {
-  if (!v) return '';
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
-};
 
 export default function SilentCollectorBar({
   mallId = '',
@@ -50,10 +45,7 @@ export default function SilentCollectorBar({
   const latest = runningCmd || control?.commands?.find((cmd: Row) => cmd.mall_id === targetMall);
   const runningAuto = !authPaused && Boolean(autoState.running || runningCmd);
 
-  const lastSync =
-    stamp(autoState.flow_finished_at) ||
-    stamp(autoState.accelerator_finished_at) ||
-    stamp(autoState.product_finished_at);
+  const lastSync = useCollectionEnd(latestCollectionEnd(control, targetMall));
   const rawErr = autoState.product_error || autoState.accelerator_error || autoState.flow_error || '';
   const lastErr = rawErr
     .replace(/Failed to fetch/gi, '本地服务短暂未响应，待自动补传')
@@ -109,11 +101,13 @@ export default function SilentCollectorBar({
             {online ? (
               <small className="scb-meta">
                 {client?.browser || '浏览器'} · {storeName || client?.store_name || targetMall || '已连接'}
-                {lastSync ? ` · 最近完成 ${lastSync}` : ''}
               </small>
             ) : (
               <small className="scb-meta">等待浏览器统一助手心跳连接</small>
             )}
+            {lastSync && <time className="collection-last" title={lastSync.title}>
+              最近完成 {lastSync.time} · {lastSync.relative}
+            </time>}
           </div>
           {(authPaused || feedback || lastErr) && (
             <small className={'scb-sub ' + (authPaused || (lastErr && !feedback) ? 'warn' : '')}>

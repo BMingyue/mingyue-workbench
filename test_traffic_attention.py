@@ -124,7 +124,8 @@ class TrafficAttentionTests(unittest.TestCase):
         self.assertEqual(traffic['items'][0]['flowLimitStatus'], 2)
         self.assertIs(traffic['items'][0]['trafficAttentionFromStale'], False)
         self.assertEqual(traffic['coverage'], {'total': 2, 'observed': 2, 'fresh': 2,
-                                              'attention': 1, 'clear': 1, 'unknown': 0, 'stale': 0})
+                                              'attention': 1, 'clear': 1, 'unknown': 0, 'stale': 0,
+                                              'newPending': 0})
 
     def test_badge_does_not_require_activity_or_disabled_accelerator(self):
         self.catalog()
@@ -146,6 +147,25 @@ class TrafficAttentionTests(unittest.TestCase):
         self.assertTrue(state['trafficAttention']['available'])
         self.assertEqual(state['trafficAttention']['coverage']['unknown'], 1)
         self.assertIn('1', state['trafficAttention']['gap'])
+
+    def test_new_product_flux_pending_is_excluded_from_traffic_gap(self):
+        data = {'products': [
+            {'spuId': 'new', 'saleStatus': 'on_sale', 'fluxNewProductPending': True,
+             'trafficAttentionStatus': 'unknown', 'trafficAttentionFreshness': {'stale': False}},
+            {'spuId': 'known', 'saleStatus': 'on_sale', 'trafficAttentionStatus': 'clear',
+             'trafficAttentionFreshness': {'stale': False}},
+        ]}
+        traffic = patrol_health.traffic_attention(self.connect, '123', data)
+        self.assertEqual(traffic['coverage']['unknown'], 0)
+        self.assertEqual(traffic['coverage']['newPending'], 1)
+        self.assertEqual(traffic['gap'], '')
+        data['products'].append({'spuId': 'old', 'saleStatus': 'on_sale',
+                                 'trafficAttentionStatus': 'unknown',
+                                 'trafficAttentionFreshness': {'stale': False}})
+        traffic = patrol_health.traffic_attention(self.connect, '123', data)
+        self.assertEqual(traffic['coverage']['unknown'], 1)
+        self.assertIn('还有 1 件', traffic['gap'])
+        self.assertIn('另有 1 件新品待出流量页', traffic['gap'])
 
     def test_clear_is_store_and_kind_scoped_and_does_not_return_to_health(self):
         for mall in ('123', '456'):
@@ -191,7 +211,8 @@ class TrafficAttentionTests(unittest.TestCase):
         traffic = state['trafficAttention']
         self.assertFalse(traffic['available'])
         self.assertEqual(traffic['coverage'], {'total': 1, 'observed': 1, 'fresh': 0,
-                                              'attention': 0, 'clear': 0, 'unknown': 1, 'stale': 1})
+                                              'attention': 0, 'clear': 0, 'unknown': 1, 'stale': 1,
+                                              'newPending': 0})
         self.assertEqual(state['health']['items'], [])
         self.assertEqual(traffic['unclearedCount'], 1)
         self.assertTrue(state['warnModal'])

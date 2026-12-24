@@ -398,16 +398,16 @@ test('DOM fixture fills only the first ID in dry-run and finds local portal choi
   }
 });
 
-async function startSingleDelisting(page, dryRun = false) {
-  await page.evaluate(dryRun => {
+async function startSingleDelisting(page, dryRun = false, ids = ['766677778888']) {
+  await page.evaluate(({dryRun, ids}) => {
     window.confirm = () => true;
-    document.querySelector('#bda-ids').value = '766677778888';
+    document.querySelector('#bda-ids').value = ids.join('\n');
     document.querySelector('#bda-concurrency').value = '1';
     document.querySelector('#bda-delay').value = '0';
     document.querySelector('#bda-reason').value = '亏损下架';
     document.querySelector('#bda-dry-run').checked = dryRun;
     document.querySelector('[data-act="start"]').click();
-  }, dryRun);
+  }, {dryRun, ids});
 }
 
 test('single page ignores old customer service messages, hidden text and static help before sending', async t => {
@@ -638,10 +638,149 @@ test('dialog close without toast still succeeds cleanly while failure toast fail
     await p2.waitForFunction(() => window.fixture.sends.some(m => m.type === 'DELISTING_WORKER_REPORT'));
     const status2 = (await call2(1, 'STATUS')).status;
     assert.equal(status2.completed, 0);
-    assert(status2.pendingIds.length >= 1);
+    assert.deepEqual(status2.pendingIds, []);
+    assert(status2.failedIds.includes('3222'));
+    assert(!app2.saved[PENDING].some(item => item.id === '3222'));
+    assert.match(app2.saved[HISTORY].find(item => item.id === '3222').message, /已跳过.*下架失败/);
   } finally {
     await browser.close();
   }
+});
+
+test('duplicate applications and a silent form skip six IDs without reopening or retiring the worker', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.WORKBENCH_TEST_CHROME || path.resolve('runtime/gpt-chrome/chrome-win64/chrome.exe'),
+    headless: true
+  });
+  t.after(() => browser.close());
+  const app = coordinator({origin: GLOBAL});
+  const {page} = await fixture(browser, app, 1);
+  const ids = ['3101', '3102', '3103', '3104', '3105', '3106', '3107'];
+  await page.evaluate(() => {
+    const data = window.fixture;
+    data.opens = 0;
+    document.querySelector('#entry').addEventListener('click', () => data.opens++);
+    const apply = document.querySelector('#apply');
+    const original = apply.onclick;
+    apply.onclick = () => {
+      const id = document.querySelector('#idInput').value;
+      if (id === '3107') return original();
+      data.applied.push({id, at: performance.now()});
+      if (id === '3106') return;
+      const toast = document.querySelector('#toast');
+      toast.textContent = id + (id === '3101' ? ' 已下架' : ' 请勿重复申请');
+      toast.hidden = false;
+    };
+  });
+  await startSingleDelisting(page, false, ids);
+  await page.waitForFunction(() => document.querySelector('[data-role="status-text"]').textContent.includes('处理完成'),
+    null, {timeout: 12000});
+  const result = await page.evaluate(() => window.fixture);
+  assert.equal(result.opens, 1);
+  assert.deepEqual(result.applied.map(item => item.id), ids);
+  assert(result.applied[5].at - result.applied[0].at < 2500);
+  assert(result.applied[6].at - result.applied[5].at < 5200);
+  assert.equal(result.confirmed, 1);
+  const reports = result.sends.filter(item => item.type === 'DELISTING_WORKER_REPORT');
+  assert.deepEqual(reports.filter(item => item.code === 'skipped').map(item => item.id), ids.slice(0, 6));
+  assert.match(reports[5].message, /未出现确认窗/);
+  assert.deepEqual(app.saved[PENDING], []);
+  assert.deepEqual(app.saved[HISTORY].filter(item => item.ok).map(item => item.id), ['3107']);
+});
+
+test('stale confirmation is cancelled and a silent confirmation reuses the open form immediately', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.WORKBENCH_TEST_CHROME || path.resolve('runtime/gpt-chrome/chrome-win64/chrome.exe'),
+    headless: true
+  });
+  t.after(() => browser.close());
+  const app = coordinator({origin: GLOBAL});
+  const {page} = await fixture(browser, app, 1);
+  await page.evaluate(() => {
+    const data = window.fixture;
+    data.cancellations = [];
+    data.opens = 0;
+    document.querySelector('#entry').addEventListener('click', () => data.opens++);
+    const dialog = document.querySelector('#confirmation');
+    dialog.hidden = false;
+    dialog.querySelector('button').onclick = () => {
+      data.cancellations.push(document.querySelector('#idInput').value);
+      dialog.hidden = true;
+    };
+    const confirm = document.querySelector('#confirm');
+    const original = confirm.onclick;
+    confirm.onclick = () => {
+      if (data.confirmed) return original();
+      data.confirmed++;
+      data.firstConfirmation = performance.now();
+    };
+  });
+  await startSingleDelisting(page, false, ['7101', '7102']);
+  await page.waitForFunction(() => document.querySelector('[data-role="status-text"]').textContent.includes('处理完成'),
+    null, {timeout: 6500});
+  const result = await page.evaluate(() => window.fixture);
+  assert.equal(result.opens, 1);
+  assert.equal(result.confirmed, 2);
+  assert.deepEqual(result.cancellations, ['', '7101']);
+  assert.deepEqual(result.applied.map(item => item.id), ['7101', '7102']);
+  assert(result.firstConfirmation - result.applied[0].at >= 990);
+  assert(result.applied[1].at - result.firstConfirmation < 1400);
+  assert.deepEqual(app.saved[PENDING], []);
+  assert.deepEqual(app.saved[HISTORY].filter(item => item.ok).map(item => item.id).sort(), ['7101', '7102']);
+});
+
+test('shop change or disconnect after confirmation stops the batch and keeps the submission pending', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.WORKBENCH_TEST_CHROME || path.resolve('runtime/gpt-chrome/chrome-win64/chrome.exe'),
+    headless: true
+  });
+  t.after(() => browser.close());
+  for (const [code, prompt] of [['shopChanged', '检测到店铺已切换'], ['disconnected', '客服已断开']]) {
+    const app = coordinator({origin: GLOBAL});
+    const {page, close} = await fixture(browser, app, 1);
+    await page.evaluate(prompt => {
+      document.querySelector('#confirm').onclick = () => {
+        setTimeout(() => {
+          const toast = document.querySelector('#toast');
+          toast.textContent = '申请失败，' + prompt;
+          toast.hidden = false;
+        }, 150);
+      };
+    }, prompt);
+    await startSingleDelisting(page, false, ['7201', '7202']);
+    await page.waitForFunction(() => document.querySelector('[data-role="log"]').textContent.includes('已安全停止'),
+      null, {timeout: 5500});
+    const result = await page.evaluate(() => window.fixture);
+    assert.equal(result.sends.find(item => item.type === 'DELISTING_WORKER_REPORT').code, code);
+    assert.deepEqual(result.applied.map(item => item.id), ['7201']);
+    assert.deepEqual(app.saved[PENDING].map(item => item.id), ['7201']);
+    await close();
+  }
+});
+
+test('post-confirm limits retain locks and cool down until the sixth hit without early worker retirement', async () => {
+  const app = coordinator({origin: GLOBAL});
+  const ids = ['8101', '8102', '8103', '8104', '8105', '8106', '8107'];
+  const {call} = await app.start(ids, {concurrency: 1});
+  for (const [index, cooldown] of [3000, 6000, 10000, 10000, 10000, 0].entries()) {
+    const {id} = await call(1, 'WORKER_CLAIM');
+    assert.equal(id, ids[index]);
+    for (const phase of ['apply', 'confirm']) {
+      assert.equal((await call(1, 'WORKER_GATE', {id, phase})).permitted, true);
+    }
+    const {status} = await call(1, 'WORKER_REPORT', {id, ok: false, code: 'rateLimited'});
+    assert.deepEqual(status.pendingIds, ids.slice(0, index + 1));
+    if (cooldown) {
+      assert(status.cooldownMs > cooldown - 100 && status.cooldownMs <= cooldown);
+      assert.equal((await call(1, 'WORKER_CLAIM')).paused, true);
+      app.advance(cooldown + 50);
+    } else {
+      assert.equal(status.done, true);
+      assert.match(status.reason, /连续限流 6 次/);
+      assert.deepEqual(status.remainingIds, ['8107']);
+    }
+  }
+  assert.deepEqual(app.saved[PENDING].map(item => item.id), ids.slice(0, 6));
 });
 
 test('pre-apply rate limit requeues ID and auto-resumes after cooldown while manual pause stays manual', async () => {

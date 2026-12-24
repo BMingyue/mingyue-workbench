@@ -10,6 +10,8 @@ import product_operations
 import collector
 
 SHANGHAI = ZoneInfo('Asia/Shanghai')
+NEW_LAUNCH_WINDOW_DAYS = 7
+NEW_LAUNCH_ACCEL_GRACE_DAYS = 2
 SHOP_BADGE_LABELS = {'customer_service':'客服中心 / 消费者咨询', 'cancellations':'取消订单',
                      'refunds':'退货 / 退款', 'order_center':'订单管理'}
 SHOP_BADGE_FRESH_MINUTES = 5
@@ -177,9 +179,21 @@ def _hot_alert(product, attention):
     return reasons, details | {'hotAlertSummary': '；'.join(summary)}
 
 
-def health_anomalies(connect, mall_id, data=None):
+def _launch_ages(product, today):
+    join_date = collector.parse_site_join_date(product.get('siteJoinDate'))
+    created_date = collector.parse_site_join_date(product.get('productCreatedDate'))
+    join_age = max(0, (today - join_date).days) if join_date else None
+    created_age = max(0, (today - created_date).days) if created_date else None
+    return join_age, created_age
+
+
+def health_anomalies(connect, mall_id, data=None, now=None):
     mall = _mall(mall_id)
     data = data if data is not None else product_operations.state(connect, mall)
+    now = now or datetime.now(SHANGHAI)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=SHANGHAI)
+    today = now.astimezone(SHANGHAI).date()
     raw_items = []
     active_keys_by_spu = {}
     resolved_spus = {p['spuId'] for p in (data.get('trash') or []) if p.get('spuId')}
@@ -190,7 +204,7 @@ def health_anomalies(connect, mall_id, data=None):
         # manual clear. Unknown evidence must not hide ordinary health alerts.
         attention = resolve_traffic_attention(product)[0] == 'attention'
         is_hot = product.get('isHot') is True
-        long_term = product_operations.resolve_long_term_boost(product)[0]
+        long_term = product.get('longTermBoost') is True or product_operations.resolve_long_term_boost(product)[0]
         if attention and not is_hot and not long_term:
             continue
         activity = product.get('activityStatus')
@@ -198,6 +212,7 @@ def health_anomalies(connect, mall_id, data=None):
         only_scheduled = product.get('activityOnlyScheduled') is True
         has_live = product.get('hasLiveActivity', activity == 'enrolled')
         boost, from_stale = product_operations.resolve_effective_accelerator(product)
+        join_age, _ = _launch_ages(product, today)
         strategy = product.get('strategy') or {}
         hot_reasons, hot_details = _hot_alert(product, attention) if is_hot else ([], {})
         reasons = list(hot_reasons)
@@ -212,7 +227,18 @@ def health_anomalies(connect, mall_id, data=None):
                 if boost == 'unknown':
                     reasons.append('加速器状态无法确认')
                 elif boost != 'enabled':
-                    reasons.append('有活动无加速器')
+                    in_accelerator_grace = (
+                        not is_hot
+                        and join_age is not None
+                        and 0 <= join_age <= NEW_LAUNCH_ACCEL_GRACE_DAYS
+                        and activity == 'enrolled'
+                        and has_live
+                        and not sold_out
+                        and boost == 'disabled'
+                        and not from_stale
+                    )
+                    if not in_accelerator_grace:
+                        reasons.append('有活动无加速器')
             if product.get('activityFreshness', {}).get('stale'):
                 reasons.append('活动记录过期/可能误报')
             if has_live and strategy.get('presetMatched'):
@@ -479,14 +505,23 @@ def traffic_attention(connect, mall_id, data=None):
             'SELECT alert_key FROM patrol_alert_clears WHERE mall_id=? AND kind=?', (mall, 'traffic_attention'))}
     items = [item | {'cleared': key in cleared} for key, item in raw_items]
     items.sort(key=lambda item: not item['isHot'])
-    unknown = len(products) - known
-    gap = (f'还有 {unknown} 件在售商品的官方流量标记待确认，请更新加速器状态以补采'
-           if unknown else '')
-    return {'items': items, 'available': known > 0 or not products, 'gap': gap,
+    new_pending = sum(
+        p.get('fluxNewProductPending') is True
+        and p.get('trafficAttentionStatus') == 'unknown'
+        for p in products
+    )
+    eligible_total = len(products) - new_pending
+    unknown = max(0, eligible_total - known)
+    gap = ''
+    if unknown:
+        gap = f'还有 {unknown} 件在售商品的官方流量标记待确认，请更新加速器状态以补采'
+        if new_pending:
+            gap += f'（另有 {new_pending} 件新品待出流量页）'
+    return {'items': items, 'available': known > 0 or eligible_total == 0, 'gap': gap,
             'unclearedCount': sum(not item['cleared'] for item in items),
             'coverage': {'total': len(products), 'observed': observed, 'fresh': known,
                          'attention': attention_count, 'clear': known - attention_count,
-                         'unknown': unknown, 'stale': stale}}
+                          'unknown': unknown, 'stale': stale, 'newPending': new_pending}}
 
 
 def shop_attention(connect, mall_id, now=None):
@@ -590,16 +625,159 @@ def order_deadlines(connect, mall):
         return {'captured': snapshot['captured'], 'items': [row for row in rows if row['stage'] != 'closed']}
 
 
-def snapshot(connect, mall_id, now=None, *, refresh=None):
+def new_launch_monitoring(connect, mall_id, data=None, now=None):
+    """Track the mutually exclusive stages of recently launched products."""
     mall = _mall(mall_id)
-    now = now or datetime.now(timezone.utc)
+    data = data if data is not None else product_operations.state(connect, mall)
+    now = now or datetime.now(SHANGHAI)
     if now.tzinfo is None:
         now = now.replace(tzinfo=SHANGHAI)
-    now = now.astimezone(timezone.utc)
-    ops = product_operations.dashboard_view(connect, mall, now, refresh)
+    today = now.astimezone(SHANGHAI).date()
+    counts = dict.fromkeys(('stuck_unjoined', 'needs_accelerator', 'needs_activity', 'waiting_flux'), 0)
+    items = []
+    graduated_count = 0
+
+    for product in data.get('products') or []:
+        if product.get('saleStatus') != 'on_sale':
+            continue
+        join_age, created_age = _launch_ages(product, today)
+        activity = product.get('activityStatus')
+        has_live = product.get('hasLiveActivity', activity == 'enrolled')
+        sold_out = product.get('activitySoldOut') is True
+        boost, from_stale = product_operations.resolve_effective_accelerator(product)
+        long_term = product.get('longTermBoost') is True or product_operations.resolve_long_term_boost(product)[0]
+        in_launch_window = join_age is not None and 0 <= join_age <= NEW_LAUNCH_WINDOW_DAYS
+        graduated = (
+            in_launch_window
+            and activity == 'enrolled'
+            and (boost == 'enabled' or long_term)
+        )
+        if graduated:
+            graduated_count += 1
+        if long_term:
+            continue
+
+        unjoined = int(product.get('unjoinedSkuCount') or 0)
+        flux_pending = product.get('fluxNewProductPending') is True
+        in_new_window = (
+            (join_age is not None and 0 <= join_age <= NEW_LAUNCH_WINDOW_DAYS)
+            or (join_age is None and created_age is not None and 0 <= created_age <= NEW_LAUNCH_WINDOW_DAYS)
+        )
+        stage = ''
+        action_hint = ''
+        in_grace_window = False
+        if (unjoined > 0 and (flux_pending or in_new_window)) or (
+            flux_pending
+            and activity != 'enrolled'
+            and created_age is not None
+            and created_age > NEW_LAUNCH_ACCEL_GRACE_DAYS
+        ):
+            stage = 'stuck_unjoined'
+            if unjoined > 0:
+                action_hint = f'含 {unjoined} 个规格未加站，请核查或催加站'
+            else:
+                action_hint = f'上架已 {created_age} 天仍未出流量页且未报活动，疑卡加站'
+        elif (
+            join_age is not None
+            and 0 <= join_age <= NEW_LAUNCH_WINDOW_DAYS
+            and not flux_pending
+            and activity == 'enrolled'
+            and has_live
+            and not sold_out
+            and boost == 'disabled'
+        ):
+            stage = 'needs_accelerator'
+            in_grace_window = join_age <= NEW_LAUNCH_ACCEL_GRACE_DAYS
+            action_hint = (
+                f'刚加站 {join_age} 天 · 流量页已出数，立即可开加速器'
+                if in_grace_window
+                else f'加站已 {join_age} 天 · 已升级健康预警，请尽快开加速器'
+            )
+        elif (
+            activity == 'none'
+            and (
+                join_age is not None and 0 <= join_age <= NEW_LAUNCH_WINDOW_DAYS
+                or join_age is None and created_age is not None and 0 <= created_age <= NEW_LAUNCH_WINDOW_DAYS
+            )
+        ):
+            stage = 'needs_activity'
+            if join_age is not None:
+                action_hint = f'已加站 {join_age} 天 · 立即可报活动'
+            else:
+                action_hint = f'刚上架 {created_age} 天 · 关注加站并及时报活动'
+        elif flux_pending and activity == 'enrolled':
+            stage = 'waiting_flux'
+            waiting_long = created_age is not None and created_age >= 3
+            action_hint = (
+                f'已报活动 · 已等 {created_age} 天仍未出流量页，建议核查'
+                if waiting_long
+                else '已报活动 · 等出流量页后开加速器'
+            )
+
+        if not stage:
+            continue
+        counts[stage] += 1
+        details = _product_alert_details(product, boost, from_stale)
+        items.append(details | {
+            'alertKey': f'new_launch:{product.get("spuId", "")}:{stage}',
+            'kind': 'new_launch',
+            'stage': stage,
+            'stageLabel': {
+                'stuck_unjoined': '疑卡加站 / 未加站',
+                'needs_accelerator': '立即可开加速器',
+                'needs_activity': '待报活动',
+                'waiting_flux': '已报活动 · 等出流量页',
+            }[stage],
+            'actionHint': action_hint,
+            'reasons': [action_hint],
+            'joinAge': join_age,
+            'createdAge': created_age,
+            'siteJoinDate': product.get('siteJoinDate') or '',
+            'productCreatedDate': product.get('productCreatedDate') or '',
+            'activity': activity,
+            'hasLiveActivity': bool(has_live),
+            'fluxNewProductPending': flux_pending,
+            'unjoinedSkuCount': unjoined,
+            'inGraceWindow': in_grace_window,
+            'cleared': False,
+        })
+
+    stage_order = {'stuck_unjoined': 0, 'needs_accelerator': 1, 'needs_activity': 2, 'waiting_flux': 3}
+
+    def sort_key(item):
+        stage = item['stage']
+        if stage == 'stuck_unjoined':
+            return (0, -int(item.get('unjoinedSkuCount') or 0), -int(item.get('createdAge') if item.get('createdAge') is not None else -1), item['spuId'])
+        if stage == 'needs_accelerator':
+            return (1, not item.get('inGraceWindow', False), -int(item.get('joinAge') if item.get('joinAge') is not None else -1), item['spuId'])
+        if stage == 'needs_activity':
+            return (2, item.get('joinAge') is None, -int(item.get('joinAge') if item.get('joinAge') is not None else item.get('createdAge') if item.get('createdAge') is not None else -1), item['spuId'])
+        return (stage_order[stage], not (item.get('createdAge') is not None and item['createdAge'] >= 3), -int(item.get('createdAge') if item.get('createdAge') is not None else -1), item['spuId'])
+
+    items.sort(key=sort_key)
+    actionable_count = counts['stuck_unjoined'] + counts['needs_accelerator'] + counts['needs_activity']
+    return {
+        'windowDays': NEW_LAUNCH_WINDOW_DAYS,
+        'accelGraceDays': NEW_LAUNCH_ACCEL_GRACE_DAYS,
+        'items': items,
+        'counts': counts,
+        'actionableCount': actionable_count,
+        'waitingFluxCount': counts['waiting_flux'],
+        'totalCount': len(items),
+        'graduatedCount': graduated_count,
+    }
+
+
+def snapshot(connect, mall_id, now=None, *, refresh=None):
+    mall = _mall(mall_id)
+    now = now or datetime.now(SHANGHAI)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=SHANGHAI)
+    now = now.astimezone(SHANGHAI)
+    ops = product_operations.dashboard_view(connect, mall, now.astimezone(timezone.utc), refresh)
     sources = dict(ops.get('sources') or {})
-    sources.update(_collector_source_freshness(connect, mall, now))
-    health = health_anomalies(connect, mall, data=ops)
+    sources.update(_collector_source_freshness(connect, mall, now.astimezone(timezone.utc)))
+    health = health_anomalies(connect, mall, data=ops, now=now)
     traffic = traffic_attention(connect, mall, data=ops)
     shop = shop_attention(connect, mall, now)
     if refresh is not None:
@@ -610,6 +788,7 @@ def snapshot(connect, mall_id, now=None, *, refresh=None):
     strategy = strategy_monitoring(connect, mall, data=ops)
     long_term = long_term_boost_monitoring(connect, mall, data=ops)
     inventory = inventory_alerts(connect, mall, data=ops)
+    new_launch = new_launch_monitoring(connect, mall, data=ops, now=now)
     window = windows_for(now)
     uncleared_health = [item for item in health if not item['cleared']]
     hot_traffic = {item['spuId'] for item in uncleared_health if HOT_TRAFFIC in item.get('hotReasons', [])}
@@ -623,7 +802,8 @@ def snapshot(connect, mall_id, now=None, *, refresh=None):
                        'hotUnclearedCount': sum(item['priority'] == 'hot' for item in uncleared_health)},
             'orderDeadlines': order_deadlines(connect, mall),
             'trafficAttention': traffic, 'shopAttention':shop, 'strategyMonitoring': strategy, 'window': window,
-            'inventoryMonitoring': inventory, 'longTermBoostMonitoring': long_term, 'pending': pending,
+            'inventoryMonitoring': inventory, 'longTermBoostMonitoring': long_term,
+            'newLaunchMonitoring': new_launch, 'pending': pending,
             # warnModal: any uncleared alerts (dismissible UI). forceModal kept as alias for older clients.
             'warnModal': pending > 0, 'forceModal': pending > 0}
 

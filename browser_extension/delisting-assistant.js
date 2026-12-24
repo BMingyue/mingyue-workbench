@@ -600,7 +600,7 @@
         }
       }
       await runMessage('DELISTING_WORKER_REPORT', {
-        runId, id: claim.id, ok: !error, message: error?.message || (dryRun ? dryCompleteText : '提交成功'), code: error?.code || ''
+        runId, id: claim.id, ok: !error, message: error?.message || (dryRun ? dryCompleteText : '已提交下架申请'), code: error?.code || ''
       });
       if (dryRun && !error) {
         const retained = new URL(location.href);
@@ -716,16 +716,30 @@
     }
   }
 
+  function dismissConfirmation(dialog) {
+    if (!dialog || findConfirmDialog() !== dialog) return;
+    const cancel = queryDeep('button,[role="button"]', dialog)
+      .find(button => normalizedText(button) === '取消' && usable(button));
+    const target = cancel || popupCloseControls(dialog)[0];
+    if (target) clickPopupClose(target);
+  }
+
+  function skipSubmission(message) {
+    dismissConfirmation(findConfirmDialog());
+    throw Object.assign(Error(`已跳过：${message}`), {code: 'skipped', noRetry: true});
+  }
+
   async function submitOne(id, dryRun, config) {
     await waitWhilePaused();
     if (state.stopping) throw stopped();
     platformStage = '打开“发商品”前';
     assertPlatformReady();
-    if (findConfirmDialog()) {
-      const error = new Error('页面已有待处理的“确认下架”弹窗，请先核对上一条结果');
-      error.noRetry = true;
-      error.code = 'dialogPending';
-      throw error;
+    const leftover = findConfirmDialog();
+    if (leftover) {
+      if (state.mallId) assertShop();
+      dismissConfirmation(leftover);
+      await waitFor(() => !findConfirmDialog(), 1000, '上一条“确认下架”弹窗无法关闭，请人工核对',
+        {timeoutCode: 'dialogPending'});
     }
 
     let dialog = findDelistingDialog();
@@ -780,48 +794,41 @@
       if (!validForm()) throw Error('申请下架前表单已变化，请核实商品编号和原因');
       const priorSuccess = new Map(submissionNotices().map(element => [element, normalizedText(element)]));
       const priorFailure = new Map(submissionFailureNotices().map(element => [element, normalizedText(element)]));
+      const checkSubmission = () => {
+        assertShop();
+        const failure = newSubmissionFailure(priorFailure);
+        if (failure) skipSubmission(normalizedText(failure));
+      };
       platformStage = '点击“申请下架”后';
       safeClick(apply);
       const result = await waitFor(() => {
-        const failure = newSubmissionFailure(priorFailure);
-        if (failure) return { failed: normalizedText(failure) };
+        checkSubmission();
         const confirmation = findConfirmDialog();
         if (confirmation) return { confirmation };
-        if (newSubmissionSuccess(priorSuccess)) return { submitted: true };
+        if (newSubmissionSuccess(priorSuccess) || !findDelistingDialog()) return { submitted: true };
         return null;
-      }, 18000, '申请下架后未出现确认弹窗或成功提示，请检查页面');
-      if (result.failed) throw Error(result.failed);
+      }, 4000, null, {onTimeout: () => skipSubmission('申请下架后未出现确认窗，表单仍打开')});
 
       if (result.confirmation) {
         log(`${id} 等待平台确认按钮倒计时…`);
         const confirm = await waitFor(() => {
+          checkSubmission();
           const button = findConfirmButton(result.confirmation);
           return usable(button) ? button : null;
         }, 20000, '确认下架按钮长时间不可用，请检查弹窗');
         await gate(id, 'confirm');
-        assertShop();
         assertPlatformReady();
+        checkSubmission();
         if (!usable(confirm) || findConfirmDialog() !== result.confirmation || findConfirmButton(result.confirmation) !== confirm) {
           throw Error('确认下架前弹窗已变化，请核实处理结果');
         }
         platformStage = '点击“确认下架”后';
         safeClick(confirm);
-        let closedAt = 0;
-        const confirmed = await waitFor(() => {
-          const failure = newSubmissionFailure(priorFailure);
-          if (failure) return { failed: normalizedText(failure) };
-          if (findConfirmDialog()) { closedAt = 0; return null; }
-          if (newSubmissionSuccess(priorSuccess)) return { ok: true };
-          if (!findDelistingDialog()) {
-            // Temu customer service may close both dialogs and post the card into chat without a toast.
-            if (!closedAt) closedAt = Date.now();
-            if (Date.now() - closedAt >= 240) return { ok: true };
-          } else {
-            closedAt = 0;
-          }
-          return null;
-        }, 18000, '点击确认后未收到完成结果，请人工核实', {observing: true});
-        if (confirmed.failed) throw Error(confirmed.failed);
+        await waitFor(() => {
+          checkSubmission();
+          return newSubmissionSuccess(priorSuccess) || (!findConfirmDialog() && !findDelistingDialog());
+        }, 550, null, {observing: true, onTimeout: () => true});
+        dismissConfirmation(result.confirmation);
       }
     } catch (error) {
       error.noRetry = true;
@@ -845,10 +852,18 @@
     return Boolean(element.closest?.(CHAT_SELECTOR));
   }
 
-  function submissionNotices() {
+  function matchingSubmissionNotices(phrases) {
     const options = {exact: false, selector: NOTICE_SELECTOR, keepNode: true};
-    const notices = textCandidates(['提交成功', '申请成功', '发送成功'], options).filter(el => !isChatHistoryNoise(el));
-    return notices.filter(element => !/未提交|未申请|未发送|失败/.test(normalizedText(element)));
+    return textCandidates(phrases, options).filter(element => {
+      // A reused toast can change synchronously before the text index observer runs.
+      const current = normalizedText(element);
+      return !isChatHistoryNoise(element) && phrases.some(phrase => current.includes(phrase));
+    });
+  }
+
+  function submissionNotices() {
+    return matchingSubmissionNotices(['提交成功', '申请成功', '发送成功'])
+      .filter(element => !/未提交|未申请|未发送|失败/.test(normalizedText(element)));
   }
 
   function newSubmissionSuccess(previous) {
@@ -856,9 +871,8 @@
   }
 
   function submissionFailureNotices() {
-    const options = {exact: false, selector: NOTICE_SELECTOR, keepNode: true};
-    return textCandidates(['下架失败', '提交失败', '申请失败', '发送失败', '操作失败', '无法下架', '不支持下架', '商品不存在', '参数错误', '编号有误'], options)
-      .filter(el => !isChatHistoryNoise(el));
+    return matchingSubmissionNotices(['下架失败', '提交失败', '申请失败', '发送失败', '操作失败', '无法下架', '不支持下架',
+      '商品不存在', '参数错误', '编号有误', '重复下架', '已下架', '已申请下架', '重复提交', '重复申请']);
   }
 
   function newSubmissionFailure(previous) {
@@ -1328,9 +1342,9 @@
     lastLimit = null;
   }
 
-  async function waitFor(predicate, timeoutMs, errorMessage, {observing = false, timeoutCode} = {}) {
+  async function waitFor(predicate, timeoutMs, errorMessage, {observing = false, timeoutCode, onTimeout} = {}) {
     let deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    while (true) {
       if (!observing) {
         if (state.paused) {
           const pausedAt = Date.now();
@@ -1342,8 +1356,11 @@
       assertPlatformReady();
       const value = predicate();
       if (value) return value;
-      await sleep(60);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(60, remaining));
     }
+    if (onTimeout) return onTimeout();
     throw Object.assign(new Error(errorMessage || '等待页面响应超时'), {code: timeoutCode});
   }
 

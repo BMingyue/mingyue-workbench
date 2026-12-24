@@ -28,6 +28,8 @@ const shopRows=[{mall_id:'111',name:'巡店测试店铺',captured}];
 let healthItems=[], trafficItems=[];
 let longTermBoostMonitoring, orderDeadlines;
 let inventoryMonitoring;
+let newLaunchMonitoring;
+let trafficNewPending=0;
 function inventoryFixture(activityStockThreshold) {
   const rows = [[0, 5], [2, 5], [4, 5], [6, 15]];
   const items = rows.filter(([remaining]) => remaining < activityStockThreshold).map(([remainingStock, activityStock]) => ({
@@ -55,8 +57,9 @@ const snapshot=mall=>{
  ...(mall==='111' && longTermBoostMonitoring ? {longTermBoostMonitoring, pending:0, forceModal:false,
    inventoryMonitoring:{items:[],unclearedCount:0,warehousePendingCount:0,stockCoverage:{observedSkus:21,totalSkus:21,missingSkus:0}}} : {}),
  ...(mall==='111' && inventoryMonitoring ? {inventoryMonitoring} : {}),
+  ...(mall==='111' && newLaunchMonitoring ? {newLaunchMonitoring} : {}),
  trafficAttention:{items:traffic,available:true,unclearedCount:traffic.length,
-  coverage:{total:traffic.length,observed:traffic.length,fresh:traffic.length,attention:traffic.length,clear:0,unknown:0,stale:0}},
+   coverage:{total:traffic.length,observed:traffic.length,fresh:traffic.length,attention:traffic.length,clear:0,unknown:0,stale:0,newPending:trafficNewPending}},
  shopAttention:{items:shopItems,unclearedCount:shopItems.filter(r=>r.status==='attention'&&!r.cleared).length,
  unknownCount:shopItems.filter(r=>r.status==='unknown').length,freshnessMinutes:5},
  window:{active:false,date:'2026-11-12',slot:''},warnModal:shopItems.some(r=>r.status==='attention'&&!r.cleared)};
@@ -1020,6 +1023,45 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   await shot('patrol-expanded-details');
   await panel.getByRole('button',{name:'收起无红点',exact:true}).click();
   result.checks.push('混合态保留活跃提醒与待核对，明确零项默认收纳并可展开。四套主题题额和提醒均为透明底');
+
+  const launchItem=(spu,stage,category,extra={})=>({kind:'new_launch',spuId:String(spu),alertKey:'new_launch:'+spu+':'+stage,
+    title:'新品 '+spu,images:['/assets/mingyue/mingyue-icon.png'],skcIds:[String(spu)+'-SKC'],categoryLabel:category,
+    stage,stageLabel:{stuck_unjoined:'疑卡加站 / 未加站',needs_accelerator:'立即可开加速器',needs_activity:'待报活动',waiting_flux:'等出流量页'}[stage],
+    actionHint:'测试行动提示',siteJoinDate:'2026-12-23',productCreatedDate:'2026-12-23',joinAge:1,createdAge:1,
+    activityStatusLabel:'已报名',acceleratorStatusLabel:'未开启',reasons:['测试行动提示'],cleared:false,...extra});
+  newLaunchMonitoring={windowDays:7,accelGraceDays:2,items:[
+    launchItem('991','stuck_unjoined','家居织物',{unjoinedSkuCount:2,actionHint:'含 2 个规格未加站，请核查或催加站'}),
+    launchItem('992','needs_accelerator','家居织物'),
+    launchItem('993','needs_activity','地垫',{activity:'none',activityStatusLabel:'未报名'}),
+    launchItem('994','waiting_flux','毛毯',{fluxNewProductPending:true,createdAge:4,productCreatedDate:'2026-12-20',actionHint:'已报活动 · 已等 4 天仍未出流量页，建议核查'}),
+  ],counts:{stuck_unjoined:1,needs_accelerator:1,needs_activity:1,waiting_flux:1},actionableCount:3,waitingFluxCount:1,totalCount:4,graduatedCount:2};
+  inventoryMonitoring=inventoryFixture(10);
+  trafficNewPending=2;
+  await refresh();
+  const newLaunchPanel=page.locator('#patrol-new-launch');
+  await newLaunchPanel.getByRole('heading',{name:'新品上新盯防（近 7 天冷启动 · 卡加站）',exact:true}).waitFor();
+  const newLaunchPulse=page.locator('.patrol-pulse-card[aria-controls="patrol-new-launch"]');
+  assert.equal(await page.locator('.patrol-pulse-card').count(),5);
+  assert.equal(await newLaunchPulse.locator('.patrol-pulse-number').innerText(),'3');
+  assert.equal(await newLaunchPulse.getAttribute('data-pulse-tone'),'cinnabar');
+  assert.equal(await newLaunchPulse.locator('svg').count(),0);
+  await newLaunchPulse.click();
+  await page.waitForFunction(()=>document.activeElement?.id==='patrol-new-launch');
+  const launchStageFilters=newLaunchPanel.getByRole('group',{name:'新品上新盯防阶段筛选',exact:true});
+  await launchStageFilters.getByRole('button',{name:'立即可开加速器（1）',exact:true}).click();
+  assert.deepEqual(await newLaunchPanel.locator('article strong').allTextContents(),['SPU 992']);
+  await launchStageFilters.getByRole('button',{name:'全部（4）',exact:true}).click();
+  const launchCategories=newLaunchPanel.getByRole('group',{name:'新品上新盯防类目筛选',exact:true});
+  await launchCategories.getByRole('button',{name:'地垫（1）',exact:true}).click();
+  assert.deepEqual(await newLaunchPanel.locator('article strong').allTextContents(),['SPU 993']);
+   result.checks.push('新品上新盯防五卡、阶段与类目筛选');
+  await page.setViewportSize({width:375,height:812});
+  assert(await newLaunchPanel.evaluate(node=>node.scrollWidth<=node.clientWidth&&document.documentElement.scrollWidth<=innerWidth));
+  await page.setViewportSize({width:1540,height:1040});
+  inventoryMonitoring=undefined;newLaunchMonitoring=undefined;trafficNewPending=0;
+  await refresh();
+  await newLaunchPanel.waitFor({state:'detached'});
+   result.checks.push('新品上新盯防兼容旧四卡 fixture');
 
   await chooseSimple();
   await applyScreenshotPreset('celadon-soft');
