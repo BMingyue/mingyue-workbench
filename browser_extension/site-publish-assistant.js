@@ -558,10 +558,13 @@
   const SEARCH_INPUT = 'input:not([type]),input[type="text"],input[type="search"]';
   const CHAT_SELECTOR = '[data-chat],[class*="chat-panel" i],[class*="chat-container" i],[class*="chat-window" i]';
   const DIALOG_SELECTOR = '[role="dialog"],[aria-modal="true"],dialog,.el-dialog,.ant-modal,[class*="modal" i],[class*="dialog" i],[class*="MDL_" i]';
-  const TOAST_SELECTOR = '[role="alert"],[role="status"],[aria-live],.el-message,.ant-message-notice,[class*="toast" i],[class*="notice" i]';
+  const TOAST_SELECTOR = '[role="alert"],[role="status"],[aria-live],.el-message,.ant-message-notice,[class*="toast" i],[class*="notice" i],[class*="message" i],[class*="TST_" i],[class*="MSG_" i]';
+  const FLOATING_TOAST_SELECTOR = '[role="alert"],[role="status"],[aria-live],.el-message,.ant-message-notice,[class*="toast" i],[class*="TST_" i],[class*="MSG_" i]';
   const OWN_SURFACE = '#wbSitePublishRoot,#wbSitePublishWorker,#__batch_delisting_assistant_root__,#__batch_delisting_assistant_worker__,#wbPanelManager,#mingyueCollectorRoot';
-  const EMPTY_RESULT = /暂无数据|未查询到|未找到|暂无相关商品|无匹配|商品不存在|无符合条件/;
-  const FAILURE_TOAST = /发送失败|提交失败|操作失败|咨询失败|系统异常/;
+  const EMPTY_RESULT = /暂无数据|未查询到|未找到|暂无相关商品|无匹配|商品不存在|无符合条件|商品已删除|暂不支持相关操作/;
+  const SEARCH_REJECT_TOAST = /商品已删除|暂不支持相关操作|不支持相关操作|商品不存在|商品已下架|无法查询|不可咨询|未查询到|暂无相关商品|无匹配商品|非本店铺|无权限/;
+  const FAILURE_TOAST = /发送失败|提交失败|操作失败|咨询失败|系统异常|商品已删除|暂不支持相关操作|不支持相关操作|商品已下架|不可咨询/;
+  const dialogSilentTimeouts = new WeakMap();
 
   function findServiceEntry() {
     const outsideSidebar = element =>
@@ -778,9 +781,46 @@
   }
 
   function notices(pattern) {
-    return queryDeep(TOAST_SELECTOR).filter(element => !excluded(element) && isVisible(element) &&
-      !element.matches(CHAT_SELECTOR) && !element.closest('[data-message],[class*="chat-message" i],[class*="bubble" i]') &&
-      pattern.test(normalizedText(element)));
+    const chat = findChat();
+    const dialog = findSkcSearchDialog();
+    const matched = new Set();
+    for (const element of queryDeep(TOAST_SELECTOR)) {
+      if (excluded(element) || !isVisible(element)) continue;
+      if (element.matches(CHAT_SELECTOR) || element.closest('[data-message],[class*="chat-message" i],[class*="bubble" i]')) continue;
+      if (chat && insideScope(element, chat) && !element.matches(FLOATING_TOAST_SELECTOR)) continue;
+      if (dialog && insideScope(element, dialog) && !element.matches(FLOATING_TOAST_SELECTOR)) continue;
+      const text = normalizedText(element);
+      if (text && text.length <= 200 && pattern.test(text)) matched.add(element);
+    }
+    if (!matched.size) {
+      // Temu Beast warning banners (e.g. "商品已删除，暂不支持相关操作") may use hashed
+      // class names without ARIA alert roles; catch floating top-of-viewport banners cleanly.
+      for (const scope of searchScopes(document)) {
+        for (const item of indexText(scope)) {
+          if (item.text.length > 120 || !pattern.test(item.text)) continue;
+          const el = item.element;
+          if (!isVisible(el) || excluded(el)) continue;
+          if (el.closest('[data-message],[class*="chat-message" i],[class*="bubble" i]')) continue;
+          if (chat && insideScope(el, chat) && !el.closest(FLOATING_TOAST_SELECTOR)) continue;
+          if (dialog && insideScope(el, dialog)) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.top >= 0 && rect.top <= 260) matched.add(el);
+        }
+      }
+    }
+    const list = [...matched];
+    return list.filter(element => !list.some(other => other !== element && element.contains(other)));
+  }
+
+  async function tryDismissStuckPopup(dialog) {
+    if (!dialog || !isVisible(dialog) || !separatePopup(dialog, findChat())) return;
+    const close = popupCloseControls(dialog)[0];
+    if (close) clickPopupClose(close);
+    else dialog.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    const deadline = Date.now() + 600;
+    while (Date.now() < deadline && isVisible(dialog)) {
+      await sleep(60);
+    }
   }
 
   function chatCardCount(id) {
@@ -846,9 +886,10 @@
     return Object.assign(Error(`已跳过：${message}`), {code: 'skipped', noRetry: true});
   }
 
-  async function submitOne(id, dryRun) {
+  async function submitOne(id, dryRun, {recoveredFromWedgedPopup = false} = {}) {
     await waitWhilePaused();
     if (state.stopping) throw stopped();
+    const reusedDialog = Boolean(findSkcSearchDialog());
     const dialog = await openSearch();
     const {input, query} = searchControls(dialog) || {};
     if (!usable(input) || input.readOnly || !usable(query)) throw Error('SKC 搜索控件暂不可用，请重试');
@@ -856,13 +897,18 @@
     if (input.value !== id || findSkcSearchDialog() !== dialog) throw Error('无法写入完整 SKC ID，请重试');
     const priorRows = new Map(resultRows(dialog).map(({row}) => [row, normalizedText(row)]));
     const priorEmpty = new Map(emptyResults(dialog).map(element => [element, normalizedText(element)]));
+    const priorRejects = new Map(notices(SEARCH_REJECT_TOAST).map(element => [element, normalizedText(element)]));
     safeClick(query);
     let sawLoading = false;
     let settledAt = 0;
     const currentQuery = () => findSkcSearchDialog() === dialog && searchControls(dialog)?.input.value === id;
-    const missing = () => {
+    const missing = (silentTimeout = false) => {
       if (!currentQuery()) throw Error('查询时 SKC 搜索窗或编号已变化，请重试');
-      return {notFound: normalizedText(emptyResults(dialog)[0]) || '无精确匹配行'};
+      const reject = notices(SEARCH_REJECT_TOAST).find(element => priorRejects.get(element) !== normalizedText(element));
+      if (reject) return {notFound: normalizedText(reject), fromToast: true};
+      const emptyText = normalizedText(emptyResults(dialog)[0]);
+      if (emptyText) return {notFound: emptyText};
+      return {notFound: '无精确匹配行', silentTimeout: Boolean(silentTimeout && !resultRows(dialog).length)};
     };
     const result = await waitFor(() => {
       assertShop();
@@ -870,6 +916,11 @@
       for (const element of priorEmpty.keys()) {
         if (!isVisible(element)) priorEmpty.delete(element);
       }
+      for (const element of priorRejects.keys()) {
+        if (!isVisible(element)) priorRejects.delete(element);
+      }
+      const rejectToast = notices(SEARCH_REJECT_TOAST).find(element => priorRejects.get(element) !== normalizedText(element));
+      if (rejectToast) return {notFound: normalizedText(rejectToast), fromToast: true};
       if (isLoading(dialog)) {
         sawLoading = true;
         settledAt = 0;
@@ -883,11 +934,26 @@
       if (match) return match;
       const empty = emptyResults(dialog).find(element => priorEmpty.get(element) !== normalizedText(element));
       if (empty) return {notFound: normalizedText(empty)};
-      return sawLoading && Date.now() - settledAt >= 1200 ? missing() : null;
-    }, 5000, null, {onTimeout: missing});
+      return sawLoading && Date.now() - settledAt >= 1200 ? missing(false) : null;
+    }, 3200, null, {onTimeout: () => missing(true)});
     if (result.notFound) {
+      if (result.silentTimeout) {
+        const silentCount = (dialogSilentTimeouts.get(dialog) || 0) + 1;
+        dialogSilentTimeouts.set(dialog, silentCount);
+        // If an unclosed search popup stops returning results/empty/toast at all, dismiss it
+        // cleanly and retry once in a fresh popup so valid SKCs are not lost to a wedged modal.
+        if ((reusedDialog || silentCount >= 2) && !recoveredFromWedgedPopup) {
+          await tryDismissStuckPopup(dialog);
+          if (!isVisible(dialog)) {
+            return await submitOne(id, dryRun, {recoveredFromWedgedPopup: true});
+          }
+        }
+      } else {
+        dialogSilentTimeouts.delete(dialog);
+      }
       throw skipped(`未查到 SKC ${id}（${result.notFound}）`);
     }
+    dialogSilentTimeouts.delete(dialog);
     if (dryRun) return 'dry-run';
 
     const {row, consultButton} = result;

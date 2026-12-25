@@ -775,3 +775,79 @@ test('Chrome toolbox reveals the independent turquoise assistant and global dry 
   });
 });
 
+test('deleted-product top warning toast skips immediately without stalling on an unclosed popup', async () => {
+  await withChrome(async browser => {
+    const app = coordinator();
+    const {page} = await fixture(browser, app, 1);
+    await page.evaluate(() => {
+      const query = document.querySelector('#query');
+      const original = query.onclick;
+      query.onclick = () => {
+        const id = document.querySelector('#search input').value;
+        if (id === '432787842169') {
+          window.fixture.queried.push(id);
+          window.fixture.queryTimes.push(Date.now());
+          document.querySelector('#results').innerHTML = '';
+          document.querySelector('#empty').hidden = true;
+          const banner = document.createElement('div');
+          banner.className = 'beast_hashed_warn_box';
+          banner.style.cssText = 'position:fixed;top:48px;left:180px;padding:8px 14px;background:#fef3c7;z-index:9999;';
+          banner.textContent = '商品已删除，暂不支持相关操作';
+          document.body.appendChild(banner);
+          setTimeout(() => banner.remove(), 1200);
+          return;
+        }
+        return original();
+      };
+    });
+    const startedAt = Date.now();
+    await startPanel(page, ['432787842169', '432787842170']);
+    const result = await waitForCompletion(page);
+    const elapsed = Date.now() - startedAt;
+    assert(elapsed < 2600, `expected instant toast skip, took ${elapsed}ms`);
+    assert.deepEqual(result.queried, ['432787842169', '432787842170']);
+    assert.deepEqual(result.consulted, ['432787842170']);
+    assert.deepEqual(app.saved[PENDING], []);
+    assert.match(await page.locator('#wbSitePublishRoot [data-role="log"]').textContent(), /商品已删除，暂不支持相关操作/);
+  });
+});
+
+test('wedged unclosed search popup auto-dismisses, reopens fresh search, and succeeds on the next SKC', async () => {
+  await withChrome(async browser => {
+    const app = coordinator();
+    const {page} = await fixture(browser, app, 1, {keepOpen: ['414278122271']});
+    await page.evaluate(() => {
+      let wedged = false;
+      const closeBtn = document.querySelector('#close-search');
+      const origClose = closeBtn.onclick;
+      closeBtn.onclick = () => {
+        wedged = false;
+        window.fixture.steps.push('自动关闭卡死弹窗');
+        return origClose();
+      };
+      const query = document.querySelector('#query');
+      const original = query.onclick;
+      document.querySelector('#results').addEventListener('click', (event) => {
+        if (event.target.closest('button') && document.querySelector('#search input').value === '414278122271') {
+          wedged = true;
+        }
+      }, true);
+      query.onclick = () => {
+        const id = document.querySelector('#search input').value;
+        if (wedged) {
+          window.fixture.queried.push(id + ':wedged');
+          document.querySelector('#results').innerHTML = '';
+          document.querySelector('#empty').hidden = true;
+          return;
+        }
+        return original();
+      };
+    });
+    await startPanel(page, ['414278122271', '414278122272']);
+    const result = await waitForCompletion(page);
+    assert.deepEqual(result.consulted, ['414278122271', '414278122272']);
+    assert(result.steps.includes('自动关闭卡死弹窗'), `expected auto-dismiss step, got ${JSON.stringify(result.steps)}`);
+    assert.deepEqual(app.saved[PENDING], []);
+  });
+});
+
