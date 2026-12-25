@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import product_operations
@@ -13,6 +13,9 @@ SHANGHAI = ZoneInfo('Asia/Shanghai')
 NEW_LAUNCH_WINDOW_DAYS = 7
 NEW_LAUNCH_ACCEL_GRACE_DAYS = 2
 NEW_LAUNCH_NON_ACTIVITY_TIERS = {'bare_only', 'mixed_to_bare', 'below_bare'}
+EXPIRY_DEFAULT_WINDOW_HOURS = 72
+EXPIRY_MAX_WINDOW_HOURS = 168
+EXPIRY_SEAMLESS_GAP_HOURS = 12
 SHOP_BADGE_LABELS = {'customer_service':'客服中心 / 消费者咨询', 'cancellations':'取消订单',
                      'refunds':'退货 / 退款', 'order_center':'订单管理'}
 SHOP_BADGE_FRESH_MINUTES = 5
@@ -776,6 +779,152 @@ def new_launch_monitoring(connect, mall_id, data=None, now=None):
     }
 
 
+def _expiry_time(value):
+    parsed = product_operations._time(value)
+    return parsed.astimezone(SHANGHAI) if parsed else None
+
+
+def _expiry_name(row):
+    return str(row.get('activityName') or row.get('activityTypeName') or row.get('name')
+               or row.get('sessionName') or row.get('enrollId') or '').strip()
+
+
+def _expiry_action_hint(expiry_type, remaining_hours, has_schedule_gap=False):
+    if remaining_hours <= 0:
+        prefix = '已到期'
+    elif remaining_hours <= 24:
+        prefix = '24 小时内到期，需立即处理'
+    elif remaining_hours <= 48:
+        prefix = '48 小时内到期，请尽快处理'
+    elif remaining_hours <= 72:
+        prefix = '3 天内到期，请提前续接'
+    else:
+        prefix = '7 天内到期，请提前安排'
+    if expiry_type == 'activity':
+        if has_schedule_gap:
+            return prefix + '，已报下一期但中间存在断档，需补报过渡期活动'
+        return prefix + '，请报下一期活动保持连续'
+    return prefix + '，请及时续开流量加速器'
+
+
+def expiry_monitoring(connect, mall_id, data=None, now=None):
+    """Return on-sale products whose activities or accelerators expire soon."""
+    mall = _mall(mall_id)
+    data = data if data is not None else product_operations.state(connect, mall)
+    now = now or datetime.now(SHANGHAI)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=SHANGHAI)
+    now = now.astimezone(SHANGHAI)
+    items = []
+    linked_activity_count = 0
+    for product in data.get('products') or []:
+        if product.get('saleStatus') != 'on_sale':
+            continue
+        spu = str(product.get('spuId') or '')
+        if not spu:
+            continue
+        activities = []
+        for sku in product.get('skus') or []:
+            for activity in sku.get('activities') or []:
+                if isinstance(activity, dict):
+                    activities.append(activity)
+        current_rows = []
+        for activity in activities:
+            end_dt = _expiry_time(activity.get('sessionEndTime'))
+            if end_dt and activity.get('status') in {'active', 'exit_review', 'sold_out'}:
+                current_rows.append((end_dt, activity))
+        if current_rows:
+            current_end = max(row[0] for row in current_rows)
+            remaining_hours = round((current_end - now).total_seconds() / 3600, 1)
+            if -24 <= remaining_hours <= EXPIRY_MAX_WINDOW_HOURS:
+                expiring_names = sorted({name for end, row in current_rows if end == current_end
+                                         for name in [_expiry_name(row)] if name})
+                seamless_limit = current_end + timedelta(hours=EXPIRY_SEAMLESS_GAP_HOURS)
+                future_rows = []
+                seamless = False
+                for activity in activities:
+                    if activity.get('status') not in {'scheduled', 'active'}:
+                        continue
+                    end_dt = _expiry_time(activity.get('sessionEndTime'))
+                    if not end_dt or end_dt <= seamless_limit:
+                        continue
+                    start_dt = _expiry_time(activity.get('sessionStartTime'))
+                    future_rows.append((end_dt, start_dt, activity))
+                    if start_dt is None or start_dt <= seamless_limit:
+                        seamless = True
+                if seamless:
+                    linked_activity_count += 1
+                else:
+                    future_names = sorted({_expiry_name(row) for _, _, row in future_rows if _expiry_name(row)})
+                    has_schedule_gap = bool(future_rows and any(start is not None and start > seamless_limit
+                                                                 for _, start, _ in future_rows))
+                    action_hint = _expiry_action_hint('activity', remaining_hours, has_schedule_gap)
+                    boost, from_stale = product_operations.resolve_effective_accelerator(product)
+                    items.append(_product_alert_details(product, boost, from_stale) | {
+                        'alertKey': f'expiry:activity:{spu}', 'kind': 'expiry',
+                        'expiryType': 'activity', 'expiryTypeLabel': '活动临期未续接',
+                        'expiresAt': current_end.isoformat(),
+                        'expiresLabel': current_end.strftime('%Y-%m-%d %H:%M'),
+                        'expiresDate': current_end.strftime('%Y-%m-%d'),
+                        'remainingHours': remaining_hours, 'urgent': remaining_hours <= 24,
+                        'expiringNames': expiring_names, 'futureNames': future_names,
+                        'hasScheduleGap': has_schedule_gap, 'flowGrowDays': None,
+                        'orders7d': int(product.get('orders7d') or 0),
+                        'isHot': bool(product.get('isHot')), 'actionHint': action_hint,
+                        'reasons': [action_hint], 'cleared': False,
+                    })
+
+        boost, from_stale = product_operations.resolve_effective_accelerator(product)
+        long_term = product.get('longTermBoost') is True or product_operations.resolve_long_term_boost(product)[0]
+        if boost == 'enabled' and not long_term:
+            accelerator_end = _expiry_time(product.get('acceleratorEndTime'))
+            if accelerator_end is None:
+                enabled_rows = [row for row in product.get('accelerators') or []
+                                if row.get('status') == 'enabled']
+                ends = [_expiry_time(row.get('flowGrowEndTime')) for row in enabled_rows]
+                accelerator_end = max((end for end in ends if end), default=None)
+            if accelerator_end is not None:
+                remaining_hours = round((accelerator_end - now).total_seconds() / 3600, 1)
+                if -24 <= remaining_hours <= EXPIRY_MAX_WINDOW_HOURS:
+                    action_hint = _expiry_action_hint('accelerator', remaining_hours)
+                    items.append(_product_alert_details(product, boost, from_stale) | {
+                        'alertKey': f'expiry:accelerator:{spu}', 'kind': 'expiry',
+                        'expiryType': 'accelerator', 'expiryTypeLabel': '加速器临期到期',
+                        'expiresAt': accelerator_end.isoformat(),
+                        'expiresLabel': accelerator_end.strftime('%Y-%m-%d %H:%M'),
+                        'expiresDate': accelerator_end.strftime('%Y-%m-%d'),
+                        'remainingHours': remaining_hours, 'urgent': remaining_hours <= 24,
+                        'expiringNames': [], 'futureNames': [], 'hasScheduleGap': False,
+                        'flowGrowDays': product.get('acceleratorGrowDays'),
+                        'orders7d': int(product.get('orders7d') or 0),
+                        'isHot': bool(product.get('isHot')), 'actionHint': action_hint,
+                        'reasons': [action_hint], 'cleared': False,
+                    })
+
+    items.sort(key=lambda item: (item['remainingHours'] > 24, item['remainingHours'],
+                                 not item['isHot'], -item['orders7d'],
+                                 item['expiryType'] != 'activity', item['spuId']))
+    activity_items = [item for item in items if item['expiryType'] == 'activity']
+    accelerator_items = [item for item in items if item['expiryType'] == 'accelerator']
+    default_items = [item for item in items if item['remainingHours'] <= EXPIRY_DEFAULT_WINDOW_HOURS]
+    urgent = [item for item in items if item['remainingHours'] <= 24]
+    return {
+        'defaultWindowHours': EXPIRY_DEFAULT_WINDOW_HOURS,
+        'maxWindowHours': EXPIRY_MAX_WINDOW_HOURS,
+        'items': items,
+        'counts': {
+            'defaultTotal': len(default_items),
+            'defaultActivity': sum(item['expiryType'] == 'activity' for item in default_items),
+            'defaultAccelerator': sum(item['expiryType'] == 'accelerator' for item in default_items),
+            'urgent24h': len(urgent),
+            'urgent24hActivity': sum(item['expiryType'] == 'activity' for item in urgent),
+            'urgent24hAccelerator': sum(item['expiryType'] == 'accelerator' for item in urgent),
+            'total7d': len(items), 'activity7d': len(activity_items),
+            'accelerator7d': len(accelerator_items), 'linkedActivityCount': linked_activity_count,
+        },
+    }
+
+
 def snapshot(connect, mall_id, now=None, *, refresh=None):
     mall = _mall(mall_id)
     now = now or datetime.now(SHANGHAI)
@@ -797,6 +946,7 @@ def snapshot(connect, mall_id, now=None, *, refresh=None):
     long_term = long_term_boost_monitoring(connect, mall, data=ops)
     inventory = inventory_alerts(connect, mall, data=ops)
     new_launch = new_launch_monitoring(connect, mall, data=ops, now=now)
+    expiry = expiry_monitoring(connect, mall, data=ops, now=now)
     window = windows_for(now)
     uncleared_health = [item for item in health if not item['cleared']]
     hot_traffic = {item['spuId'] for item in uncleared_health if HOT_TRAFFIC in item.get('hotReasons', [])}
@@ -811,7 +961,7 @@ def snapshot(connect, mall_id, now=None, *, refresh=None):
             'orderDeadlines': order_deadlines(connect, mall),
             'trafficAttention': traffic, 'shopAttention':shop, 'strategyMonitoring': strategy, 'window': window,
             'inventoryMonitoring': inventory, 'longTermBoostMonitoring': long_term,
-            'newLaunchMonitoring': new_launch, 'pending': pending,
+            'newLaunchMonitoring': new_launch, 'expiryMonitoring': expiry, 'pending': pending,
             # warnModal: any uncleared alerts (dismissible UI). forceModal kept as alias for older clients.
             'warnModal': pending > 0, 'forceModal': pending > 0}
 

@@ -328,6 +328,55 @@ class PatrolHealthTests(unittest.TestCase):
         self.assertEqual(value['pending'], 0)
         self.assertFalse(value['warnModal'])
 
+    def test_expiry_monitoring_activity_link_gap_and_window(self):
+        now = datetime(2026, 12, 25, 12, tzinfo=patrol.SHANGHAI)
+
+        def activity(name, end, status='active', start=None):
+            return {'activityName': name, 'status': status, 'sessionEndTime': end.isoformat(),
+                    'sessionStartTime': start.isoformat() if start else None}
+
+        current_end = now + timedelta(hours=24)
+        linked = {'spuId': 'linked', 'saleStatus': 'on_sale', 'acceleratorStatus': 'disabled',
+                  'skus': [{'activities': [activity('当前活动', current_end),
+                                            activity('下一期', now + timedelta(hours=72), 'scheduled',
+                                                    now + timedelta(hours=30))]}]}
+        gap = {'spuId': 'gap', 'saleStatus': 'on_sale', 'acceleratorStatus': 'disabled',
+               'skus': [{'activities': [activity('清仓活动', current_end),
+                                         activity('远期活动', now + timedelta(hours=120), 'scheduled',
+                                                 now + timedelta(hours=48))]}]}
+        far = {'spuId': 'far', 'saleStatus': 'on_sale', 'acceleratorStatus': 'disabled',
+               'skus': [{'activities': [activity('远期到期', now + timedelta(hours=200))]}]}
+        result = patrol.expiry_monitoring(self.connect, '123', {'products': [linked, gap, far]}, now)
+        self.assertEqual(result['counts']['linkedActivityCount'], 1)
+        self.assertEqual([item['spuId'] for item in result['items']], ['gap'])
+        self.assertTrue(result['items'][0]['hasScheduleGap'])
+        self.assertEqual(result['items'][0]['futureNames'], ['远期活动'])
+
+    def test_expiry_monitoring_accelerator_and_urgent_sort(self):
+        now = datetime(2026, 12, 25, 12, tzinfo=patrol.SHANGHAI)
+        urgent = {'spuId': 'urgent', 'saleStatus': 'on_sale', 'acceleratorStatus': 'enabled',
+                  'acceleratorEndTime': (now + timedelta(hours=8)).isoformat(), 'acceleratorGrowDays': 3}
+        regular = {'spuId': 'regular', 'saleStatus': 'on_sale', 'acceleratorStatus': 'enabled',
+                   'accelerators': [{'status': 'enabled', 'flowGrowEndTime': (now + timedelta(hours=48)).isoformat()}]}
+        long_term = {'spuId': 'long', 'saleStatus': 'on_sale', 'acceleratorStatus': 'enabled',
+                     'longTermBoost': True, 'acceleratorEndTime': (now + timedelta(hours=24)).isoformat()}
+        result = patrol.expiry_monitoring(self.connect, '123', {'products': [regular, long_term, urgent]}, now)
+        self.assertEqual([item['spuId'] for item in result['items']], ['urgent', 'regular'])
+        self.assertTrue(result['items'][0]['urgent'])
+        self.assertEqual(result['counts']['urgent24hAccelerator'], 1)
+
+    def test_snapshot_expiry_monitoring_does_not_increase_pending_or_warn_modal(self):
+        now = datetime(2026, 12, 25, 12, tzinfo=patrol.SHANGHAI)
+        product = {'spuId': 'expiry', 'saleStatus': 'on_sale', 'activityStatus': 'enrolled',
+                   'hasLiveActivity': True, 'acceleratorStatus': 'enabled',
+                   'acceleratorEndTime': (now + timedelta(hours=12)).isoformat()}
+        ops = {'mallId': '123', 'generatedAt': now.isoformat(), 'sources': {}, 'products': [product]}
+        with patch('product_operations.dashboard_view', return_value=ops):
+            value = patrol.snapshot(self.connect, '123', now=now)
+        self.assertEqual(value['expiryMonitoring']['counts']['urgent24h'], 1)
+        self.assertEqual(value['pending'], 0)
+        self.assertFalse(value['warnModal'])
+
     def test_hot_alerts_sort_merge_and_reappear_after_recovery(self):
         baseline = {**self.product, 'acceleratorStatus': 'disabled', 'isHot': True,
                     'trafficAttentionStatus': 'clear', 'trafficAttentionFreshness': {'stale': False},

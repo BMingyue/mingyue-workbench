@@ -61,7 +61,7 @@ function PatrolTicker({message, children}: {message: string; children: ReactNode
 const STALE_MINUTES = 12 * 60;
 const NOTICE_SNOOZE_MS = 2 * 60 * 60 * 1000;
 const COLLECTOR_LOGIN_REQUIRED = 'Temu 账号已掉线，请先重新登录商家后台。';
-type PatrolDetail = 'shop' | 'health' | 'traffic' | 'inventory';
+type PatrolDetail = 'shop' | 'health' | 'traffic' | 'inventory' | 'expiry';
 export type PatrolGuideEntry = {
   detail: PatrolDetail; key: string; label: string; description: string; keywords: string[];
 };
@@ -140,6 +140,21 @@ type NewLaunchMonitoring = {
   totalCount: number; graduatedCount: number;
 };
 
+type ExpiryType = 'activity' | 'accelerator';
+type ExpiryItem = Alert & {
+  kind: 'expiry'; expiryType: ExpiryType; expiryTypeLabel: string;
+  expiresAt: string; expiresLabel: string; expiresDate: string;
+  remainingHours: number; urgent: boolean; expiringNames: string[];
+  futureNames: string[]; hasScheduleGap: boolean; flowGrowDays: number | null;
+  orders7d: number; isHot: boolean; actionHint: string;
+};
+type ExpiryMonitoring = {
+  defaultWindowHours: number; maxWindowHours: number; items: ExpiryItem[];
+  counts: {defaultTotal: number; defaultActivity: number; defaultAccelerator: number;
+    urgent24h: number; urgent24hActivity: number; urgent24hAccelerator: number;
+    total7d: number; activity7d: number; accelerator7d: number; linkedActivityCount: number};
+};
+
 const newLaunchStageLabels: Record<NewLaunchStage, string> = {
   stuck_unjoined: '疑卡加站 / 未加站',
   needs_accelerator: '立即可开加速器',
@@ -157,6 +172,34 @@ const newLaunchColumns: BatchColumn<NewLaunchItem>[] = [
   {label: '加站日', value: item => item.siteJoinDate},
   {label: '创建日', value: item => item.productCreatedDate},
 ];
+
+const expiryTypeLabels: Record<ExpiryType, string> = {
+  activity: '活动临期未续接', accelerator: '加速器临期到期',
+};
+const expiryColumns: BatchColumn<ExpiryItem>[] = [
+  {label: 'SPU', value: item => item.spuId},
+  {label: 'SKC', value: item => item.skcIds?.join('、')},
+  {label: '商品标题', value: item => item.title},
+  {label: '类目', value: item => alertCategory(item) || '未分类'},
+  {label: '预警类型', value: item => item.expiryTypeLabel},
+  {label: '截止时间', value: item => item.expiresLabel},
+  {label: '剩余小时', value: item => item.remainingHours},
+  {label: '到期活动', value: item => [...item.expiringNames, ...item.futureNames].join('、')},
+  {label: '爆品', value: item => item.isHot ? '爆品' : ''},
+  {label: '近7日单量', value: item => item.orders7d},
+  {label: '行动提示', value: item => item.actionHint},
+];
+
+function expiryPulseSub(monitoring: ExpiryMonitoring, windowHours: number) {
+  const items = monitoring.items.filter(item => item.remainingHours <= windowHours);
+  if (!items.length && monitoring.counts.linkedActivityCount > 0) {
+    return `${windowHours === 24 ? '24 小时' : windowHours === 48 ? '48 小时' : windowHours === 72 ? '3 天' : '7 天'}内已无缝衔接 ${monitoring.counts.linkedActivityCount} 件`;
+  }
+  if (!items.length) return `${windowHours === 24 ? '24 小时' : windowHours === 48 ? '48 小时' : windowHours === 72 ? '3 天' : '7 天'}内暂无临期`;
+  const activity = items.filter(item => item.expiryType === 'activity').length;
+  const accelerator = items.length - activity;
+  return `活动 ${activity} · 加速器 ${accelerator}`;
+}
 
 function newLaunchPulseSub(monitoring: NewLaunchMonitoring) {
   const {counts, actionableCount, waitingFluxCount, graduatedCount, windowDays} = monitoring;
@@ -265,6 +308,7 @@ type State = {
   inventoryMonitoring?: InventoryMonitoring;
   longTermBoostMonitoring?: LongTermMonitoring;
   newLaunchMonitoring?: NewLaunchMonitoring;
+  expiryMonitoring?: ExpiryMonitoring;
   window: {active: boolean; slot: string; date: string};
   forceModal: boolean;
   warnModal?: boolean;
@@ -467,6 +511,10 @@ export default function Patrol({
   const [strategyCategory, setStrategyCategory] = useState('');
   const [inventoryType, setInventoryType] = useState('');
   const [newLaunchStage, setNewLaunchStage] = useState('');
+  const [expiryWindow, setExpiryWindow] = useState(72);
+  const [expiryType, setExpiryType] = useState('');
+  const [expiryDate, setExpiryDate] = useState('');
+  const [expiryActivity, setExpiryActivity] = useState('');
   const [thresholdNotice, setThresholdNotice] = useState('');
   const [status, setStatus] = useState('');
   const [dismissal, setDismissal] = useState<{key: string; at: number} | null>(null);
@@ -481,6 +529,7 @@ export default function Patrol({
   const inventoryList = useRef<HTMLElement>(null);
   const strategyList = useRef<HTMLElement>(null);
   const newLaunchList = useRef<HTMLElement>(null);
+  const expiryList = useRef<HTMLElement>(null);
   const shopQuietToggle = useRef<HTMLButtonElement>(null);
   const noticeDialog = useRef<HTMLDialogElement>(null);
   const settingsDialog = useMingyueDialog(settingsOpen);
@@ -553,6 +602,7 @@ export default function Patrol({
         strategyMonitoring: value.strategyMonitoring,
         inventoryMonitoring: value.inventoryMonitoring,
         newLaunchMonitoring: value.newLaunchMonitoring,
+        expiryMonitoring: value.expiryMonitoring,
         longTerm: value.longTermBoostMonitoring?.items.map(item => [item.spuId, item.exemptScope, item.isHot]),
       }, (key, entry) => key === 'ageMinutes' ? undefined : entry);
       setData(value);
@@ -623,6 +673,11 @@ export default function Patrol({
     setInventoryType('');
     setNewLaunchStage('');
     setNewLaunchCategory(allCategories);
+    setExpiryWindow(72);
+    setExpiryType('');
+    setExpiryDate('');
+    setExpiryActivity('');
+    setExpiryCategory(allCategories);
     setThresholdNotice('');
     setInventoryCategory(allCategories);
     lastFingerprint.current = '';
@@ -811,6 +866,43 @@ export default function Patrol({
     .filter(item => item.stage === 'needs_accelerator')
     .map(item => item.spuId);
   const newLaunchTrafficEntry = useTrafficAcceleratorEntry(current?.mallId || '', newLaunchAcceleratorSpus);
+  const expiry = current?.expiryMonitoring;
+  const expiryItems = expiry?.items || [];
+  const expiryWindowItems = expiryItems.filter(item => item.remainingHours <= expiryWindow);
+  const expiryTypeItems = expiryType
+    ? expiryWindowItems.filter(item => item.expiryType === expiryType) : expiryWindowItems;
+  const expiryDateValues = new Set(expiryTypeItems.map(item => item.expiresDate));
+  const activeExpiryDate = expiryDate && expiryDateValues.has(expiryDate) ? expiryDate : '';
+  const expiryDateItems = activeExpiryDate
+    ? expiryTypeItems.filter(item => item.expiresDate === activeExpiryDate) : expiryTypeItems;
+  const expiryActivityValues = new Set(expiryDateItems.flatMap(item => item.expiringNames));
+  const activeExpiryActivity = expiryActivity && expiryActivityValues.has(expiryActivity) ? expiryActivity : '';
+  const expiryActivityItems = activeExpiryActivity
+    ? expiryDateItems.filter(item => item.expiringNames.includes(activeExpiryActivity)) : expiryDateItems;
+  const {options:expiryCategoryOptions, active:activeExpiryCategory, rows:filteredExpiry, setCategory:setExpiryCategory} =
+    useAlertCategories(expiryActivityItems);
+  const expiryBatch = useBatchSelection(filteredExpiry,
+    JSON.stringify([preferredMall, 'expiry', expiryWindow, expiryType, activeExpiryDate, activeExpiryActivity, activeExpiryCategory]),
+    item => item.alertKey);
+  const expiryTargets = expiryBatch.selectedRows.length ? expiryBatch.selectedRows : filteredExpiry;
+  const expiryAcceleratorSpus = expiryTargets.filter(item => item.expiryType === 'accelerator').map(item => item.spuId);
+  const expiryTrafficEntry = useTrafficAcceleratorEntry(current?.mallId || '', expiryAcceleratorSpus);
+  const expiryWindowOptions = [24, 48, 72, 168].map(hours => ({
+    hours,
+    label: hours === 24 ? '24 小时' : hours === 48 ? '48 小时' : hours === 72 ? '3 天' : '7 天',
+    count: expiryItems.filter(item => item.remainingHours <= hours).length,
+  }));
+  const expiryTypeOptions = [
+    {value: '', label: '全部', count: expiryWindowItems.length},
+    ...(['activity', 'accelerator'] as ExpiryType[]).map(value => ({value, label: expiryTypeLabels[value],
+      count: expiryWindowItems.filter(item => item.expiryType === value).length})),
+  ];
+  const expiryDateOptions = Array.from(new Set(expiryTypeItems.map(item => item.expiresDate))).sort().map(value => ({
+    value, label: value.slice(5), count: expiryTypeItems.filter(item => item.expiresDate === value).length,
+  }));
+  const expiryActivityOptions = Array.from(new Set(expiryDateItems.flatMap(item => item.expiringNames))).sort().map(value => ({
+    value, label: value, count: expiryDateItems.filter(item => item.expiringNames.includes(value)).length,
+  }));
 
   async function saveActivityThreshold(value: number) {
     if (busy || refreshing || !preferredMall) return;
@@ -1047,8 +1139,8 @@ export default function Patrol({
   const trafficEmpty = trafficComplete
     ? trafficCoverage?.total ? '当前完整快照暂无流量待关注商品。' : '当前在售商品范围为空。'
     : '流量标记尚未完整确认。';
-  const detailTargets = {shop: shopList, health: healthList, traffic: trafficList, inventory: inventoryList, newLaunch: newLaunchList};
-  const compact = {shop: quietShopItems.length > 0, health: healthQuiet, traffic: trafficQuiet, inventory: false};
+  const detailTargets = {shop: shopList, health: healthList, traffic: trafficList, inventory: inventoryList, newLaunch: newLaunchList, expiry: expiryList};
+  const compact = {shop: quietShopItems.length > 0, health: healthQuiet, traffic: trafficQuiet, inventory: false, expiry: false};
 
   useEffect(() => {
     if (!guideTarget || !active || !current || showNotice || located.current === guideTarget) return;
@@ -1358,10 +1450,17 @@ export default function Patrol({
                 detail: 'newLaunch' as const, label: '新品上新盯防', count: newLaunch.actionableCount,
                 sub: newLaunchPulseSub(newLaunch),
               }] : []),
+              ...(expiry ? [{
+                detail: 'expiry' as const, label: '到期续接预警',
+                count: expiryWindowItems.length,
+                sub: expiryPulseSub(expiry, expiryWindow),
+                urgent: expiryWindowItems.some(item => item.remainingHours <= 24),
+              }] : []),
             ] as const).map(card => (
               <button type="button" className="patrol-pulse-card" key={card.detail}
-                data-pulse-tone={card.detail === 'newLaunch' && newLaunch?.counts.stuck_unjoined ? 'cinnabar'
-                  : !card.count ? 'jade' : card.detail === 'traffic' || card.detail === 'newLaunch' ? 'amber' : 'cinnabar'}
+                data-pulse-tone={card.detail === 'expiry' && card.urgent ? 'cinnabar'
+                  : card.detail === 'newLaunch' && newLaunch?.counts.stuck_unjoined ? 'cinnabar'
+                  : !card.count ? 'jade' : card.detail === 'traffic' || card.detail === 'newLaunch' || card.detail === 'expiry' ? 'amber' : 'cinnabar'}
                 aria-controls={card.detail === 'newLaunch' ? 'patrol-new-launch' : `patrol-${card.detail}`}
                 onClick={() => jumpToDetail(card.detail)}>
                 <MingyueNumber as="strong" className="patrol-pulse-number" value={card.count} />
@@ -1452,8 +1551,68 @@ export default function Patrol({
             })}
           </> : <p className="panelnote">当前筛选暂无商品。</p>}
         </>}
-      </section>}
-      {current && <section className="panel patrol-list" id="patrol-shop" ref={shopList} tabIndex={-1} aria-label="客服与订单红点预警">
+       </section>}
+       {expiry && <section className="panel patrol-list patrol-expiry" id="patrol-expiry" ref={expiryList}
+         tabIndex={-1} aria-labelledby="patrol-expiry-title">
+         <div className="sectionhead">
+           <div>
+             <h2 id="patrol-expiry-title">到期续接预警（活动 &amp; 流量加速器）</h2>
+             <p className="panelnote">当前窗口 {expiryWindowItems.length} 件 · 活动 {expiryWindowItems.filter(item => item.expiryType === 'activity').length} · 加速器 {expiryWindowItems.filter(item => item.expiryType === 'accelerator').length} · 24h 急迫 {expiryWindowItems.filter(item => item.remainingHours <= 24).length} · 已无缝衔接 {expiry.counts.linkedActivityCount} 件</p>
+           </div>
+         </div>
+         <PatrolFilters label="到期续接预警时间窗口" value={String(expiryWindow)} onChange={value => { setExpiryWindow(Number(value)); setExpiryDate(''); setExpiryActivity(''); }}
+           options={expiryWindowOptions.map(option => ({value: String(option.hours), label: option.label, count: option.count}))}/>
+         <PatrolFilters label="到期续接预警类型" value={expiryType} onChange={value => { setExpiryType(value); setExpiryDate(''); setExpiryActivity(''); }}
+           options={expiryTypeOptions}/>
+         {expiryDateOptions.length > 0 && <PatrolFilters label="到期日期筛选" value={activeExpiryDate} onChange={value => { setExpiryDate(value); setExpiryActivity(''); }}
+           options={[{value: '', label: '全部日期', count: expiryTypeItems.length}, ...expiryDateOptions.map(option => ({...option, label: option.label}))]}/>}
+         {expiryActivityOptions.length > 0 && <PatrolFilters label="活动名称筛选" value={activeExpiryActivity} onChange={setExpiryActivity}
+           options={[{value: '', label: '全部活动', count: expiryDateItems.length}, ...expiryActivityOptions]}/>}
+         <PatrolCategoryFilters label="到期续接预警" filter={activeExpiryCategory}
+           options={expiryCategoryOptions} onChange={setExpiryCategory}/>
+         {filteredExpiry.length > 0 ? <>
+           <BatchSelectionTools selection={expiryBatch} total={filteredExpiry.length} label="到期续接预警"
+             copyFields={[{label: 'SPU', value: item => item.spuId}, {label: 'SKC', value: item => item.skcIds || []}]}
+             columns={expiryColumns}/>
+           <div className="buttons patrol-expiry-actions">
+             <Button type="button" size="sm" variant="outline" disabled={!expiryTrafficEntry.count || expiryTrafficEntry.opening}
+               title={expiryTrafficEntry.title} onClick={expiryTrafficEntry.open}>
+               {expiryTrafficEntry.opening ? '正在打开流量加速器…' : `一键去开流量加速器（${expiryTrafficEntry.count}）`}
+             </Button>
+             <Button type="button" size="sm" variant="outline" disabled={!expiryBatch.selectedRows.length}
+               onClick={() => exportPatrolCsv(expiryBatch.selectedRows, expiryColumns, '巡店到期续接预警.csv')}>导出所选 CSV</Button>
+           </div>
+           {expiryBatch.visibleRows.map(item => {
+             const previewImages = sanitizeImageList(item.images, item.imageUrl);
+             const previewTitle = item.title || spuTitles.get(item.spuId) || ('SPU ' + item.spuId);
+             return <article className="patrol-alert-item patrol-expiry-item" key={item.alertKey} tabIndex={-1} data-guide-key={item.alertKey}>
+               <div className="patrol-alert-thumb">{previewImages[0]
+                 ? <button type="button" className="product-thumb-preview-btn" style={{width: '100%', height: '100%', border: 0, borderRadius: 'inherit'}}
+                     title="点击查看商品大图" aria-label={`查看 ${previewTitle} 大图`}
+                     onClick={() => openProductImagePreview({title: previewTitle, spuId: item.spuId, images: previewImages})}>
+                     <img src={previewImages[0]} alt={'SPU ' + item.spuId} width={74} height={74} loading="lazy" referrerPolicy="no-referrer"/>
+                   </button> : <span className="panelnote">无图</span>}</div>
+               <div>
+                 <div className="patrol-expiry-identity">
+                   <strong><ProductTitlePreview title={previewTitle} spuId={item.spuId} images={previewImages}>SPU {item.spuId}</ProductTitlePreview></strong>
+                   <span className={'tag ' + (item.urgent ? 'red' : 'amber')}>{item.remainingHours <= 0 ? '已到期' : `${item.remainingHours}h`}</span>
+                   <span className={'tag ' + (item.expiryType === 'activity' ? 'gold' : 'quiet')}>{item.expiryTypeLabel}</span>
+                   {item.isHot && <span className="tag red">爆品</span>}
+                   <label className="batch-row-check"><input type="checkbox" aria-label={'选择到期续接预警 SPU ' + item.spuId}
+                     checked={expiryBatch.isSelected(item)} onChange={event => expiryBatch.toggle(item, event.target.checked)}/>选择</label>
+                 </div>
+                 {(item.title || spuTitles.get(item.spuId)) && <div className="panelnote patrol-expiry-title"><ProductTitlePreview title={previewTitle} spuId={item.spuId} images={previewImages}>{item.title || spuTitles.get(item.spuId)}</ProductTitlePreview></div>}
+                 <p className="panelnote">类目：{alertCategory(item) || '未分类'}{item.skcIds?.length ? ' · SKC ' + item.skcIds.join(' / ') : ''}</p>
+                 {item.expiringNames.length > 0 && <p className="panelnote">到期活动：{item.expiringNames.join(' / ')}{item.hasScheduleGap && item.futureNames.length > 0 ? ` · 已报远期：${item.futureNames.join(' / ')}` : ''}</p>}
+                 <p className="panelnote">截止时间（北京时间）：{item.expiresLabel} · 近7日单量 {item.orders7d}</p>
+                 <p className="patrol-expiry-hint">{item.actionHint}</p>
+                 <Button variant="outline" size="sm" onClick={() => onTrackSpu(item.spuId)}>查看全程追踪</Button>
+               </div>
+             </article>;
+           })}
+         </> : <p className="panelnote">当前筛选暂无临期商品。</p>}
+       </section>}
+       {current && <section className="panel patrol-list" id="patrol-shop" ref={shopList} tabIndex={-1} aria-label="客服与订单红点预警">
         {(!shopAllClear || expanded.shop) && <h2>客服与订单提醒 · {shopCounts}</h2>}
         {quietShopItems.length > 0 && <div className="shop-quiet-strip">
           {shopAllClear && !expanded.shop && <h2>客服与订单提醒 <small>· {quietShopItems.length === 4 ? '四项清平，' : ''}暂无红点</small></h2>}

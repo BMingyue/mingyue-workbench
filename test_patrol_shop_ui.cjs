@@ -29,6 +29,7 @@ let healthItems=[], trafficItems=[];
 let longTermBoostMonitoring, orderDeadlines;
 let inventoryMonitoring;
 let newLaunchMonitoring;
+let expiryMonitoring;
 let trafficNewPending=0;
 function inventoryFixture(activityStockThreshold) {
   const rows = [[0, 5], [2, 5], [4, 5], [6, 15]];
@@ -58,6 +59,7 @@ const snapshot=mall=>{
    inventoryMonitoring:{items:[],unclearedCount:0,warehousePendingCount:0,stockCoverage:{observedSkus:21,totalSkus:21,missingSkus:0}}} : {}),
  ...(mall==='111' && inventoryMonitoring ? {inventoryMonitoring} : {}),
   ...(mall==='111' && newLaunchMonitoring ? {newLaunchMonitoring} : {}),
+  ...(mall==='111' && expiryMonitoring ? {expiryMonitoring} : {}),
  trafficAttention:{items:traffic,available:true,unclearedCount:traffic.length,
    coverage:{total:traffic.length,observed:traffic.length,fresh:traffic.length,attention:traffic.length,clear:0,unknown:0,stale:0,newPending:trafficNewPending}},
  shopAttention:{items:shopItems,unclearedCount:shopItems.filter(r=>r.status==='attention'&&!r.cleared).length,
@@ -1076,6 +1078,59 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   await launchCategories.getByRole('button',{name:'地垫（1）',exact:true}).click();
   assert.deepEqual(await newLaunchPanel.locator('article strong').allTextContents(),['SPU 993']);
    result.checks.push('新品上新盯防五卡、阶段与类目筛选');
+  const expiryItem=(spu,type,hours,date,activity,category,extra={})=>({
+    kind:'expiry',spuId:String(spu),alertKey:'expiry:'+type+':'+spu,title:'到期商品 '+spu,
+    images:['/assets/mingyue/mingyue-icon.png'],skcIds:[String(spu)+'-SKC'],categoryLabel:category,
+    expiryType:type,expiryTypeLabel:type==='activity'?'活动临期未续接':'加速器临期到期',
+    expiresAt:'2026-12-26T12:00:00+08:00',expiresLabel:'2026-12-26 12:00',expiresDate:date,
+    remainingHours:hours,urgent:hours<=24,expiringNames:activity?[activity]:[],futureNames:[],hasScheduleGap:false,
+    flowGrowDays:type==='accelerator'?3:null,orders7d:hours===18?22:4,isHot:hours===18,
+    actionHint:'测试行动提示',reasons:['测试行动提示'],cleared:false,...extra});
+  expiryMonitoring={defaultWindowHours:72,maxWindowHours:168,items:[
+    expiryItem('701','activity',18,'2026-12-26','清仓活动','家居织物'),
+    expiryItem('702','activity',40,'2026-12-27','冬季活动','地垫'),
+    expiryItem('703','accelerator',60,'2026-12-28','', '毛毯'),
+    expiryItem('704','accelerator',120,'2026-12-29','', '毛毯'),
+  ],counts:{defaultTotal:3,defaultActivity:2,defaultAccelerator:1,urgent24h:1,urgent24hActivity:1,urgent24hAccelerator:0,total7d:4,activity7d:2,accelerator7d:2,linkedActivityCount:2}};
+  await refresh();
+  const expiryPanel=page.locator('#patrol-expiry');
+  await expiryPanel.getByRole('heading',{name:'到期续接预警（活动 & 流量加速器）',exact:true}).waitFor();
+  const expiryPulse=page.locator('.patrol-pulse-card[aria-controls="patrol-expiry"]');
+  assert.equal(await page.locator('.patrol-pulse-card').count(),6);
+  assert.equal(await expiryPulse.locator('.patrol-pulse-number').innerText(),'3');
+  assert.equal(await expiryPulse.getAttribute('data-pulse-tone'),'cinnabar');
+  const deckLayout=await page.locator('.patrol-pulse-deck').evaluate(node=>getComputedStyle(node).gridTemplateColumns);
+  assert.equal(deckLayout.split(' ').length,3);
+  await expiryPulse.click();
+  await page.waitForFunction(()=>document.activeElement?.id==='patrol-expiry');
+  const windowFilters=expiryPanel.getByRole('group',{name:'到期续接预警时间窗口',exact:true});
+  assert.equal(await windowFilters.getByRole('button').count(),4);
+  await windowFilters.getByRole('button',{name:/24 小时/}).click();
+  assert.equal(await expiryPanel.getByRole('article').count(),1);
+  await windowFilters.getByRole('button',{name:/3 天/}).click();
+  await expiryPanel.getByRole('group',{name:'到期续接预警类型',exact:true}).getByRole('button',{name:/加速器临期到期/}).click();
+  assert.equal(await expiryPanel.getByRole('article').count(),1);
+  await expiryPanel.getByRole('group',{name:'到期续接预警类型',exact:true}).getByRole('button',{name:/全部/}).click();
+  await expiryPanel.getByRole('group',{name:'到期日期筛选',exact:true}).getByRole('button',{name:/12-27/}).click();
+  assert.equal(await expiryPanel.getByRole('article').count(),1);
+  await expiryPanel.getByRole('group',{name:'到期日期筛选',exact:true}).getByRole('button',{name:/全部日期/}).click();
+  await expiryPanel.getByRole('group',{name:'到期续接预警类目筛选',exact:true}).locator('.category-choice').filter({hasText:'地垫'}).click();
+  assert.equal(await expiryPanel.getByRole('article').count(),1);
+  await expiryPanel.getByRole('group',{name:'到期续接预警类目筛选',exact:true}).getByRole('button',{name:/全部类目/}).click();
+  await expiryPanel.getByRole('group',{name:'活动名称筛选',exact:true}).getByRole('button',{name:/清仓活动/}).click();
+  assert.equal(await expiryPanel.getByRole('article').count(),1);
+  await expiryPanel.getByRole('group',{name:'活动名称筛选',exact:true}).getByRole('button',{name:/全部活动/}).click();
+  await expiryPanel.getByRole('group',{name:'到期续接预警类型',exact:true}).getByRole('button',{name:/加速器临期到期/}).click();
+  const expiryCard=expiryPanel.getByRole('article');
+  await expiryCard.getByRole('checkbox').check();
+  await expiryPanel.getByRole('button',{name:/一键去开流量加速器/}).click();
+  assert.equal(result.writes.at(-1).body.mall_id,'111');
+  result.checks.push('到期续接预警六宫格、时间/类型/日期/活动/类目筛选、批量加速器入口与卡片跳转');
+  await page.setViewportSize({width:375,height:812});
+  await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished)));
+  assert(await expiryPanel.evaluate(node=>node.scrollWidth<=node.clientWidth&&document.documentElement.scrollWidth<=innerWidth));
+  await page.setViewportSize({width:1540,height:1040});
+  expiryMonitoring=undefined;
   await page.setViewportSize({width:375,height:812});
   await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished)));
   assert(await newLaunchPanel.evaluate(node=>node.scrollWidth<=node.clientWidth&&document.documentElement.scrollWidth<=innerWidth));
