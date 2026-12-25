@@ -33,12 +33,15 @@ def shop_product_codes(db, catalog):
  tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('collector_shops','collector_records')")}
  if tables == {'collector_shops','collector_records'}:
   # Historical rows only name the shop. A name must resolve to exactly one mall.
-  for name,payload in db.execute("""SELECT shops.name, records.payload
+  for name,spu,skc,sku,code in db.execute("""SELECT shops.name,
+             json_extract(records.payload,'$.spuId'),
+             json_extract(records.payload,'$.skcId'),
+             json_extract(records.payload,'$.skuId'),
+             json_extract(records.payload,'$.skuCode')
       FROM (SELECT name, MIN(mall_id) AS mall_id FROM collector_shops
             GROUP BY name HAVING COUNT(DISTINCT mall_id)=1) shops
       JOIN collector_records records ON records.mall_id=shops.mall_id AND records.dataset='products'"""):
-   record=json.loads(payload)
-   add(name, record.get('spuId'), record.get('skcId'), record.get('skuId'), record.get('skuCode'))
+   add(name, spu, skc, sku, code)
  return {key:{field:sorted(values) for field,values in codes.items()} for key,codes in by_product.items()}
 
 def shop_skc_ids(db, catalog):

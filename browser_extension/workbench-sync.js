@@ -403,7 +403,14 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
    const body=message.type==='WORKBENCH_ENROLLMENT_POLL'
     ?{action:'poll',mall_id:mall,campaign_id:campaign,collector_version:chrome.runtime.getManifest().version}
     :{action:'report',id:message.id,claim_token:message.claim_token,status:message.status,message:message.message||'',mall_id:mall,campaign_id:campaign,collector_version:chrome.runtime.getManifest().version};
-   const response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/activity-enrollment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+   const isTimeout=err=>/TimeoutError|AbortError/i.test(String(err?.name||''))||/signal timed out|timed?\s*out/i.test(String(err?.message||err||''));
+   let response;
+   try{
+    response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/activity-enrollment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+   }catch(error){
+    if(isTimeout(error))throw Error('连接本机工作台活动报名接口超时，请稍候重试');
+    throw error;
+   }
    const value=await response.json();if(!response.ok)throw Error(value.error||'报名控制连接失败');return value;
   })().then(reply).catch(error=>reply({error:String(error.message||error)}));return true;
  }
@@ -440,9 +447,22 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(typeof message[key]==='string'&&/^[0-9]{1,40}$/.test(message[key]))body[key]=message[key];
    }
    const endpoint=recording?'record':'presets';
-   const response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/price-review/'+endpoint,{
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)
-   });
+   const isTimeout=err=>/TimeoutError|AbortError/i.test(String(err?.name||''))||/signal timed out|timed?\s*out/i.test(String(err?.message||err||''));
+   const pause=ms=>typeof setTimeout==='function'?new Promise(resolve=>setTimeout(resolve,ms)):Promise.resolve();
+   const maxAttempts=recording?1:2;
+   let response;
+   for(let attempt=0;attempt<maxAttempts;attempt+=1){
+    try{
+     response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/price-review/'+endpoint,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)
+     });
+     break;
+    }catch(error){
+     if(attempt+1<maxAttempts&&isTimeout(error)){await pause(400);continue;}
+     if(isTimeout(error))throw Error(recording?'同步核价记录到本机工作台超时，请稍候重试':'读取本机核价预设超时（工作台繁忙），请稍候点「继续」重试');
+     throw error;
+    }
+   }
    const value=await response.json();
    if(!response.ok)throw Error(value.error||'价格核价连接失败');
    return value;
@@ -454,7 +474,19 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
    if(!['agentseller.temu.com','agentseller-us.temu.com'].includes(url.hostname)||url.pathname!=='/newon/product-select')throw Error('请在商品生命周期管理页使用调价');
    const cookie=await chrome.cookies.get({url:url.origin,name:'mallid'});
    if(!/^\d+$/.test(cookie?.value||''))throw Error('无法确认当前店铺，请重新登录店铺');
-   const response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/price-window',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mall_id:cookie.value,skc_id:message.skc_id}),signal:AbortSignal.timeout(8000)});
+   const isTimeout=err=>/TimeoutError|AbortError/i.test(String(err?.name||''))||/signal timed out|timed?\s*out/i.test(String(err?.message||err||''));
+   const pause=ms=>typeof setTimeout==='function'?new Promise(resolve=>setTimeout(resolve,ms)):Promise.resolve();
+   let response;
+   for(let attempt=0;attempt<2;attempt+=1){
+    try{
+     response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/price-window',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mall_id:cookie.value,skc_id:message.skc_id}),signal:AbortSignal.timeout(20000)});
+     break;
+    }catch(error){
+     if(attempt===0&&isTimeout(error)){await pause(400);continue;}
+     if(isTimeout(error))throw Error('读取本机调价规则超时（工作台繁忙），请稍候重试');
+     throw error;
+    }
+   }
    const value=await response.json();if(!response.ok)throw Error(value.error||'价格设置读取失败');return value;
   })().then(reply).catch(error=>reply({error:String(error.message||error)}));return true;
  }
@@ -462,7 +494,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   (async()=>{
    let response;
    try{
-    response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/activity-evidence',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(wbClean(message.body)),signal:AbortSignal.timeout(8000)});
+    response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/activity-evidence',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(wbClean(message.body)),signal:AbortSignal.timeout(20000)});
    }catch(error){
     const detail=String(error?.message||error||'');
     if(/failed to fetch|network|load failed|timeout|abort/i.test(detail))throw Error('工作台数据服务未启动或正在重启，请先打开工作台后再试');

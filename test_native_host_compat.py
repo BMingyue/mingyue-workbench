@@ -120,5 +120,67 @@ class NativeHostForceRestartFallbackTests(unittest.TestCase):
             self.assertTrue(bool(res['error']))
 
 
+class ImageStudioStopAndCacheTests(unittest.TestCase):
+    def _mock_proc(self, pid, exe, cmdline):
+        from unittest.mock import Mock
+        proc = Mock()
+        proc.pid = pid
+        proc.exe.return_value = exe
+        proc.cmdline.return_value = cmdline
+        return proc
+
+    def test_stop_is_idempotent_when_already_offline(self):
+        image_studio_bridge._clear_status_cache()
+        with patch.object(image_studio_bridge, '_listener_processes', return_value=[]), \
+             patch.object(image_studio_bridge, '_port_open', return_value=False):
+            res = image_studio_bridge.stop()
+        self.assertTrue(res['ok'])
+        self.assertFalse(res['stopped'])
+        self.assertTrue(res['already_stopped'])
+        self.assertFalse(res['online'])
+
+    def test_stop_rejects_unrelated_process_on_18030(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            studio = Path(tmp) / 'automated-image-pure'
+            (studio / 'services').mkdir(parents=True)
+            (studio / 'app.py').write_text('# studio\n', encoding='utf-8')
+            foreign = self._mock_proc(999, 'C:/Other/node.exe', ['node', 'other_server.js'])
+            with patch.object(image_studio_bridge, 'locate_studio_dir', return_value=studio), \
+                 patch.object(image_studio_bridge, '_listener_processes', return_value=[foreign]):
+                with self.assertRaisesRegex(ValueError, '其他程序占用'):
+                    image_studio_bridge.stop()
+                foreign.terminate.assert_not_called()
+
+    def test_stop_terminates_verified_studio_uvicorn_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            studio = Path(tmp) / 'automated-image-pure'
+            (studio / 'services').mkdir(parents=True)
+            (studio / 'app.py').write_text('# studio\n', encoding='utf-8')
+            cmd = ['python.exe', '-E', '-m', 'uvicorn', 'app:app', '--app-dir', str(studio), '--host', '127.0.0.1', '--port', '18030']
+            parent = self._mock_proc(101, 'C:/venv/python.exe', cmd)
+            child = self._mock_proc(102, 'C:/base/python.exe', cmd)
+            with patch.object(image_studio_bridge, 'locate_studio_dir', return_value=studio), \
+                 patch.object(image_studio_bridge, '_listener_processes', return_value=[child]), \
+                 patch.object(image_studio_bridge.psutil, 'process_iter', return_value=[parent, child]), \
+                 patch.object(image_studio_bridge.psutil, 'wait_procs', return_value=([parent, child], [])), \
+                 patch.object(image_studio_bridge, '_port_open', return_value=False):
+                res = image_studio_bridge.stop()
+            self.assertTrue(res['ok'])
+            self.assertTrue(res['stopped'])
+            self.assertFalse(res['online'])
+            parent.terminate.assert_called_once()
+            child.terminate.assert_called_once()
+
+    def test_status_uses_short_cache_and_force_bypasses(self):
+        image_studio_bridge._clear_status_cache()
+        fake = {'online': False, 'base_url': 'http://127.0.0.1:18030', 'can_start': True, 'can_stop': False}
+        with patch.object(image_studio_bridge, '_status_uncached', return_value=fake) as uncached:
+            self.assertFalse(image_studio_bridge.status()['online'])
+            self.assertFalse(image_studio_bridge.status()['online'])
+            self.assertEqual(uncached.call_count, 1)
+            self.assertFalse(image_studio_bridge.status(force=True)['online'])
+            self.assertEqual(uncached.call_count, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

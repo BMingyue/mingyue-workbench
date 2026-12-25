@@ -30,6 +30,7 @@ def _node_exe() -> Path | None:
 FRONTEND_STARTUP_GRACE = 180
 BACKEND_STARTUP_GRACE = 180
 HEARTBEAT_INTERVAL = 30
+CHECK_INTERVAL = 30
 HEARTBEAT = DATA / 'supervisor-heartbeat.json'
 
 
@@ -76,10 +77,12 @@ def listener_process(port):
 
 
 def backend_healthy():
+    if healthy():
+        return True
+    # A failed HTTP probe still needs an ownership check before a restart is
+    # considered.  Keep the expensive socket scan on this failure path only.
     process = listener_process(BACKEND_PORT)
-    if process is None or not is_our_backend(process):
-        return False
-    return healthy()
+    return process is not None and is_our_backend(process) and healthy()
 
 
 def frontend_http_healthy():
@@ -117,8 +120,7 @@ def our_frontend_processes():
 
 
 def frontend_healthy():
-    process = listener_process(WEB_PORT)
-    return process is not None and is_our_frontend(process) and frontend_http_healthy()
+    return frontend_http_healthy()
 
 
 def service_starting(processes, grace):
@@ -251,7 +253,7 @@ def main():
         while True:
             alive = backend_healthy()
             failures = 0 if alive else failures + 1
-            backend_processes = [p for p in psutil.process_iter() if is_our_backend(p)]
+            backend_processes = [] if alive else [p for p in psutil.process_iter() if is_our_backend(p)]
             # A missing process is recovered immediately; a nonresponsive one
             # gets time to initialize its local database before failed probes
             # can recycle it. Cold disk reads must not cause a restart loop.
@@ -264,9 +266,9 @@ def main():
                     failures = 0
                 except Exception as error:
                     append_supervisor_log('数据服务恢复失败：' + str(error))
-            frontend_processes = our_frontend_processes()
             frontend_alive = frontend_healthy()
             frontend_failures = 0 if frontend_alive else frontend_failures + 1
+            frontend_processes = [] if frontend_alive else our_frontend_processes()
             if not frontend_alive and (
                 not frontend_processes
                 or (frontend_failures >= 3 and not frontend_starting(frontend_processes))
@@ -280,7 +282,7 @@ def main():
             if time.monotonic() - last_heartbeat >= HEARTBEAT_INTERVAL:
                 write_heartbeat('running', backend=alive, frontend=frontend_alive)
                 last_heartbeat = time.monotonic()
-            time.sleep(5)
+            time.sleep(CHECK_INTERVAL)
 
 
 if __name__ == '__main__':

@@ -152,6 +152,22 @@ class BackendStartupTests(unittest.TestCase):
         process.is_running.return_value = False
         self.assertFalse(supervisor.backend_starting([process]))
 
+    def test_healthy_loop_skips_process_and_socket_scans_and_uses_30s_interval(self):
+        self.assertGreaterEqual(supervisor.CHECK_INTERVAL, 30)
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(supervisor, 'DATA', Path(temporary)), \
+             patch.object(supervisor, 'check_ports'), \
+             patch.object(supervisor, 'write_heartbeat'), \
+             patch.object(supervisor, 'append_supervisor_log'), \
+             patch.object(supervisor, 'healthy', return_value=True), \
+             patch.object(supervisor, 'frontend_http_healthy', return_value=True), \
+             patch.object(supervisor.psutil, 'net_connections', side_effect=AssertionError('should not scan sockets when healthy')), \
+             patch.object(supervisor.psutil, 'process_iter', side_effect=AssertionError('should not scan processes when healthy')), \
+             patch.object(supervisor.time, 'sleep', side_effect=StopIteration) as sleep_mock:
+            with self.assertRaises(StopIteration):
+                supervisor.main()
+            sleep_mock.assert_called_once_with(supervisor.CHECK_INTERVAL)
+
 
 if __name__ == '__main__':
     unittest.main()

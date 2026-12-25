@@ -113,7 +113,7 @@ const guideScopes = [
 type GuideScope = (typeof guideScopes)[number][0];
 
 export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused, moonlight, density, version, soundEnabled,
-  shopOptions, onShopSwitcher, onSettings, onLocate, onNavigate, onTheme, onDensity, onMoonlight, onSound, onCollect, onRefresh, onRestart}: {
+  shopOptions, onShopSwitcher, onSettings, onLocate, onNavigate, onTheme, onDensity, onMoonlight, onSound, onCollect, onRefresh, onRestart, onOpenFortune}: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   summary: PatrolSummary | null;
@@ -135,6 +135,7 @@ export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused,
   onCollect: () => Promise<string>;
   onRefresh: () => Promise<string>;
   onRestart: () => void;
+  onOpenFortune: () => void;
 }) {
   const {professional, setMode} = useWorkbenchMode();
   const dialog = useMingyueDialog(open);
@@ -246,6 +247,8 @@ export function RabbitGuide({open, onOpenChange, summary, storeName, authPaused,
             {showGroup('tool') && <Command.Group heading="功能板块直达">
               {tools.map(tool => <GuideItem key={tool.id} id={'tool:' + tool.id} label={tool.title}
                 detail={toolDetails[tool.id]} onSelect={() => select(() => onNavigate(tool.id))} />)}
+              <GuideItem id="mingyue-fortune" label="明月灵签 · 每日运势" detail="北京时间黄历、传统灵签与今日开运锦囊"
+                keywords={['明月灵签', '每日运势', '抽签', '黄历', '灵签']} onSelect={() => select(onOpenFortune)} />
             </Command.Group>}
             {showGroup('theme') && <Command.Group heading="护眼主题与雪景氛围">
               {themes.map(([preset, label]) => <GuideItem key={preset} id={preset} label={label} keywords={['护眼', '主题']}

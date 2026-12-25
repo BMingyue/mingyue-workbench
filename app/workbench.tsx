@@ -40,6 +40,8 @@ import CollectorProgress, {
 import MingyueSnowfall, {type SnowDensity} from './mingyue-snowfall';
 import MingyueScenery from './mingyue-scenery';
 import {RabbitGuide, RabbitStage, useMingyueDialog} from './mingyue-rabbit';
+import {FortuneDialog, FortuneEntryButton} from './mingyue-fortune';
+import {FORTUNE_LOTS, readDailyFortune, type FortuneLot} from './mingyue-fortune-data';
 import { WorkbenchModeProvider, useWorkbenchMode } from './workbench-mode';
 import {BatchSelectionTools, useBatchSelection} from './batch-selection';
 import {WorkbenchRail} from './workbench-rail';
@@ -219,9 +221,15 @@ function WorkbenchContent() {
   const [serverVersion, setServerVersion] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [studioOnline, setStudioOnline] = useState<boolean | null>(null);
+  const [studioBusy, setStudioBusy] = useState(false);
   const [clockText, setClockText] = useState('');
   const [patrolSummary, setPatrolSummary] = useState<PatrolSummary | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [fortuneOpen, setFortuneOpen] = useState(false);
+  const [fortuneLot, setFortuneLot] = useState<FortuneLot | null>(() => {
+    const stored = readDailyFortune();
+    return stored ? FORTUNE_LOTS.find(item => item.id === stored.lotId) || null : null;
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [guideTarget, setGuideTarget] = useState<{mallId: string; entry: PatrolGuideEntry} | null>(null);
   const [trackingFocus, setTrackingFocus] = useState<{mall: string; spu: string} | null>(null);
@@ -234,6 +242,33 @@ function WorkbenchContent() {
     setMessage('');
     try { window.scrollTo(0, 0); } catch {}
   }, []);
+  const toggleStudio = useCallback(async () => {
+    if (studioBusy) return;
+    const online = studioOnline === true;
+    setStudioBusy(true);
+    try {
+      const response = await fetch(`/api/image-studio/${online ? 'stop' : 'start'}`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Workbench': 'local'},
+        body: '{}',
+        signal: AbortSignal.timeout(20000),
+      });
+      const value = await response.json() as Row;
+      if (!response.ok) throw Error(value.error || '上新工作台操作失败');
+      setStudioOnline(Boolean(value.online));
+      mingyueToast({
+        title: value.message || (online ? '已关闭上新工作台（18030）' : '已开启上新工作台（18030）'),
+        tone: 'jade',
+        seal: '图',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '上新工作台操作失败';
+      setError(message);
+      mingyueToast({title: message, tone: 'cinnabar', seal: '错'});
+    } finally {
+      setStudioBusy(false);
+    }
+  }, [studioBusy, studioOnline]);
   const sectionId = sectionForTab(tab);
   const currentSection = sections.find(section => section.id === sectionId)!;
   const currentTool = nav.find(tool => tool.id === tab);
@@ -284,18 +319,24 @@ function WorkbenchContent() {
     const probeStudio = async () => {
       if (document.hidden) return;
       try {
-        const res = await fetch('/api/image-studio/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+        const res = await fetch('/api/image-studio/status', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
         if (active && res.ok) {
           const val = (await res.json()) as Row;
           setStudioOnline(Boolean(val.online));
         }
       } catch {}
     };
-    void probeStudio();
-    const timer = window.setInterval(probeStudio, 20000);
+    if (studioOnline === null) {
+      void probeStudio();
+      return () => { active = false; };
+    }
+    if (!studioOnline) {
+      return () => { active = false; };
+    }
+    const timer = window.setInterval(probeStudio, 60000);
     document.addEventListener('visibilitychange', probeStudio);
     return () => { active = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', probeStudio); };
-  }, []);
+  }, [studioOnline]);
   useEffect(() => {
     let active = true;
     const check = async () => {
@@ -307,7 +348,7 @@ function WorkbenchContent() {
       } catch {}
     };
     void check();
-    const timer = window.setInterval(check, 30000);
+    const timer = window.setInterval(check, 60000);
     document.addEventListener('visibilitychange', check);
     return () => { active = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', check); };
   }, []);
@@ -559,7 +600,7 @@ function WorkbenchContent() {
       }
     };
     void tick();
-    const timer = setInterval(tick, 15000);
+    const timer = setInterval(tick, 60000);
     document.addEventListener('visibilitychange', tick);
     return () => {
       disposed = true;
@@ -626,23 +667,27 @@ function WorkbenchContent() {
       const data = await response.json() as {shops?: StoredShop[]};
       if (!signal.aborted) setStoredShops(data.shops || []);
     }
-    const poll = async () => {
+    let shopsTick = 0;
+    const poll = async (forceShops = false) => {
       if (document.hidden || pending) return;
       const request = new AbortController();
       pending = request;
-      const timeout = window.setTimeout(() => request.abort(), 10_000);
+      const timeout = window.setTimeout(() => request.abort(), 15_000);
       try {
-        await Promise.allSettled([pollControl(request.signal), pollStoredShops(request.signal)]);
+        const tasks: Array<Promise<void>> = [pollControl(request.signal)];
+        if (forceShops || shopsTick % 2 === 0) tasks.push(pollStoredShops(request.signal));
+        shopsTick += 1;
+        await Promise.allSettled(tasks);
       } finally {
         window.clearTimeout(timeout);
         pending = undefined;
       }
     };
     const updateClock = () => { if (!document.hidden) setHeartbeatNow(Date.now()); };
-    const onVisibility = () => { updateClock(); void poll(); };
+    const onVisibility = () => { updateClock(); void poll(true); };
     onVisibility();
-    const pollTimer = window.setInterval(poll, 15_000);
-    const clockTimer = window.setInterval(updateClock, 10_000);
+    const pollTimer = window.setInterval(() => { void poll(false); }, 30_000);
+    const clockTimer = window.setInterval(updateClock, 15_000);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       pending?.abort();
@@ -857,9 +902,10 @@ function WorkbenchContent() {
             const patrolMessage = patrol.status === 'fulfilled' ? patrol.value || '' : '巡店预警刷新失败。';
             return workbenchMessage + patrolMessage;
           }}
-          onRestart={() => { if (!busy) void restartWorkbench(); }} />
+          onRestart={() => { if (!busy) void restartWorkbench(); }} onOpenFortune={() => setFortuneOpen(true)} />
         <MingyueToaster />
         <ProductImageLightbox />
+        <FortuneDialog open={fortuneOpen} onOpenChange={setFortuneOpen} onLotChange={setFortuneLot} />
       </div>
       <div
         className={
@@ -881,18 +927,32 @@ function WorkbenchContent() {
               </span>
               {clockText && <span className="sidebottom-clock">{clockText}</span>}
             </div>
-            <button
-              type="button"
-              className="sidebottom-studio"
-              onClick={() => setTab('images')}
-              title="点击直达上新工作台画布"
-            >
-              <span>
-                <span className={'mini-dot ' + (studioOnline ? 'online' : '')} />
-                上新工作台 · 18030
-              </span>
-              <strong>{studioOnline ? '在线' : studioOnline === false ? '离线' : '…'}</strong>
-            </button>
+            <div className="sidebottom-studio-bar">
+              <button
+                type="button"
+                className="sidebottom-studio"
+                onClick={() => setTab('images')}
+                title="点击直达上新工作台画布"
+              >
+                <span className="sidebottom-studio-title">
+                  <span className={'mini-dot ' + (studioOnline ? 'online' : '')} />
+                  上新工作台
+                </span>
+                <strong className="sidebottom-studio-sub">
+                  18030 · {studioOnline ? '已开启' : studioOnline === false ? '已关闭' : '检测中'}
+                </strong>
+              </button>
+              <button
+                type="button"
+                className={'sidebottom-studio-toggle' + (studioOnline === true ? ' is-online' : '')}
+                onClick={() => void toggleStudio()}
+                disabled={studioBusy}
+                aria-label={studioOnline === true ? '关闭上新工作台 18030' : '开启上新工作台 18030'}
+                title={studioOnline === true ? '关闭 18030 服务释放 CPU 与内存' : '后台启动 18030 上新工作台'}
+              >
+                {studioBusy ? (studioOnline === true ? '关闭中…' : '开启中…') : studioOnline === true ? '关闭' : '开启'}
+              </button>
+            </div>
           </div>
         </aside>
         <main className={isStudioPage ? 'is-studio-page' : tab === 'patrol' ? 'is-patrol-page' : ''}>
@@ -915,6 +975,7 @@ function WorkbenchContent() {
                 <h1>{currentTool?.title || '辅助与设置'}</h1>
                 {!isStudioPage && calendarDate && <div className="masthead-date">
                   <CalendarDays size={14} aria-hidden="true" />{calendarDate}
+                  <FortuneEntryButton lot={fortuneLot} onOpen={() => setFortuneOpen(true)} />
                 </div>}
               </div>
             </div>
@@ -1522,6 +1583,7 @@ function WorkbenchContent() {
             initialStudioOnline={studioOnline}
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+            onStudioOnlineChange={setStudioOnline}
           />
         )}
         {tab === 'filetools' && (

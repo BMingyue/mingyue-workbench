@@ -751,6 +751,23 @@ class Handler(BaseHTTPRequestHandler):
   except ValueError as error:
    return self.reply({'error': str(error)}, 400)
 
+ def _state_cached(self, query_items):
+  path = DATA / 'workbench.sqlite3'
+  try:
+   identity = (str(path.absolute()), path.stat().st_ino)
+   with connect() as db:
+    row = db.execute("SELECT version FROM collector_revisions WHERE scope='*' AND dataset='state'").fetchone()
+   if row is None:
+    return self.reply(snapshot(dict(query_items)))
+   key = ('state', tuple(sorted(query_items)), identity, int(row[0]))
+   def build():
+    raw = encode_response(snapshot(dict(query_items)))
+    return dashboard_cache.Entry((raw, compress_response(raw)))
+   raw, packed = self.server.responses.get(key, build).value
+   return self._reply_data(raw, 'application/json; charset=utf-8', 200, compressed=packed)
+  except (OSError, sqlite3.Error):
+   return self.reply(snapshot(dict(query_items)))
+
  def _do_GET(self):
   if not self.allowed(): return self.reply({'error':'仅允许本机工作台访问'},403)
   url=urlparse(self.path)
@@ -775,7 +792,8 @@ class Handler(BaseHTTPRequestHandler):
    import colleague_browser
    return self.reply(colleague_browser.status(DATA))
   if url.path=='/api/image-studio/status': return self.reply(image_studio_bridge.status())
-  if url.path=='/api/state': return self.reply(snapshot({k:v[0] for k,v in parse_qs(url.query).items()}))
+  if url.path=='/api/state':
+   return self._state_cached([(key, values[0]) for key, values in parse_qs(url.query).items()])
   if url.path=='/api/collector/control': return self._collector_control()
   if url.path=='/api/patrol/traffic-compare':
    q=parse_qs(url.query)
@@ -922,6 +940,7 @@ class Handler(BaseHTTPRequestHandler):
     import colleague_browser
     return self.reply(colleague_browser.open_browser(DATA,body.get('target','store')))
    if self.path=='/api/image-studio/start': return self.reply(image_studio_bridge.start(DATA))
+   if self.path=='/api/image-studio/stop': return self.reply(image_studio_bridge.stop())
    if self.path=='/api/launch/image-stamp/pick':
     return self.reply(image_stamp.pick_local_path(body.get('mode', 'folder')))
    if self.path=='/api/launch/image-stamp/open-output':

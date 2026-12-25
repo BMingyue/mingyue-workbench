@@ -1,6 +1,6 @@
 'use client';
 
-type MingyueSound = 'water' | 'chime' | 'jade' | 'zen';
+type MingyueSound = 'water' | 'chime' | 'jade' | 'zen' | 'bamboo';
 type Voice = {frequency: number; peak: number; duration: number; endFrequency?: number};
 
 const storageKey = 'mingyue.sound.v1';
@@ -24,6 +24,10 @@ const sounds: Record<MingyueSound, Voice[]> = {
   zen: [
     {frequency: D5, peak: .026, duration: .52},
     {frequency: A5, peak: .012, duration: .38},
+  ],
+  bamboo: [
+    {frequency: 1046.5, peak: .018, duration: .08, endFrequency: 880},
+    {frequency: 1318.5, peak: .009, duration: .12},
   ],
 };
 let context: AudioContext | undefined;

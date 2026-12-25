@@ -27,7 +27,49 @@ def install_triggers(db):
         'product_tracking_marks': 'marks', 'activity_evidence_snapshots': 'catalog',
         'price_review_records': 'catalog', 'activity_settings': 'catalog', 'settings': 'shared',
     }
+    # State responses are a whole-database view.  A single global revision is
+    # cheaper and safer than trying to infer which state arrays a writer may
+    # have touched.  Partial test databases are supported by installing only
+    # triggers for tables that actually exist.
+    revision_table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='collector_revisions'"
+    ).fetchone()
+    if not revision_table:
+        return
+    db.execute("INSERT OR IGNORE INTO collector_revisions VALUES('*','state',0)")
+    state_sources = (
+        'facts', 'batches', 'entries', 'catalog', 'collections',
+        'traffic', 'traffic_captures', 'collector_records', 'collector_shops', 'settings',
+    )
+    for table in state_sources:
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            continue
+        for event in ('INSERT', 'UPDATE', 'DELETE'):
+            row = 'OLD' if event == 'DELETE' else 'NEW'
+            condition = ''
+            if table == 'collector_records':
+                condition = f"WHEN {row}.dataset='products'"
+            elif table == 'settings':
+                condition = f"WHEN {row}.key <> 'collector_last_attempt'"
+            trigger = f'dashboard_state_{table}_{event}'
+            if table in ('collector_records', 'settings'):
+                db.execute(f'DROP TRIGGER IF EXISTS {trigger}')
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS {trigger}
+                AFTER {event} ON {table} {condition}
+                BEGIN
+                  UPDATE collector_revisions SET version=version+1
+                   WHERE scope='*' AND dataset='state';
+                END""")
+
     for table, dataset in sources.items():
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            continue
         for event in ('INSERT', 'UPDATE', 'DELETE'):
             row = 'OLD' if event == 'DELETE' else 'NEW'
             scope = f'{row}.mall_id'

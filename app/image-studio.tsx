@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Sparkles,
   Stamp,
+  Power,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
@@ -19,6 +20,7 @@ type StudioStatus = {
   port?: number;
   studio_dir?: string;
   can_start?: boolean;
+  can_stop?: boolean;
   views?: Record<string, string>;
   batch?: {
     status?: string;
@@ -44,11 +46,13 @@ export default function ImageStudio({
   onToggleSidebar,
   onOpenStampTool,
   initialStudioOnline = null,
+  onStudioOnlineChange,
 }: {
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   onOpenStampTool?: () => void;
   initialStudioOnline?: boolean | null;
+  onStudioOnlineChange?: (online: boolean) => void;
 }) {
   const [activeView, setActiveView] = useState<string>(CANVAS_TABS[0].id);
   const [status, setStatus] = useState<StudioStatus>({
@@ -75,13 +79,14 @@ export default function ImageStudio({
     try {
       const response = await fetch('/api/image-studio/status', {
         cache: 'no-store',
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(6000),
       });
       if (!response.ok) return;
       const data = (await response.json()) as StudioStatus;
       const becameOnline = !wasOnlineRef.current && Boolean(data.online);
       wasOnlineRef.current = Boolean(data.online);
       setStatus(data);
+      onStudioOnlineChange?.(Boolean(data.online));
       if (becameOnline) {
         setFrameLoaded(false);
       }
@@ -91,13 +96,30 @@ export default function ImageStudio({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onStudioOnlineChange]);
+
+  useEffect(() => {
+    if (initialStudioOnline === null) return;
+    if (initialStudioOnline !== wasOnlineRef.current) {
+      wasOnlineRef.current = initialStudioOnline;
+      setStatus((prev) => ({ ...prev, online: initialStudioOnline }));
+      if (initialStudioOnline) {
+        setFrameLoaded(false);
+        setFrameNonce((n) => n + 1);
+      }
+      void checkStatus();
+    }
+  }, [initialStudioOnline, checkStatus]);
 
   useEffect(() => {
     void checkStatus();
+  }, [checkStatus]);
+
+  useEffect(() => {
+    if (!status.online) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void checkStatus();
-    }, 10000);
+    }, 30000);
     const onVisible = () => {
       if (!document.hidden) void checkStatus();
     };
@@ -106,7 +128,7 @@ export default function ImageStudio({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [checkStatus]);
+  }, [checkStatus, status.online]);
 
   useEffect(() => {
     if (!immersive) return;
@@ -131,6 +153,7 @@ export default function ImageStudio({
       const data = (await response.json()) as StudioStatus & { message?: string; error?: string };
       if (!response.ok) throw Error(data.error || '启动 18030 服务失败');
       setStatus(data);
+      onStudioOnlineChange?.(Boolean(data.online));
       setNotice(data.message || '已连接 18030 画布服务');
       if (data.online) {
         setFrameLoaded(false);
@@ -141,6 +164,29 @@ export default function ImageStudio({
     } finally {
       setStarting(false);
     }
+  };
+
+  const stopStudio = async () => {
+    setStarting(true);
+    setError('');
+    setNotice('');
+    try {
+      const response = await fetch('/api/image-studio/stop', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Workbench': 'local'},
+        body: '{}',
+        signal: AbortSignal.timeout(20000),
+      });
+      const data = await response.json() as StudioStatus & {message?: string; error?: string};
+      if (!response.ok) throw Error(data.error || '关闭 18030 服务失败');
+      wasOnlineRef.current = Boolean(data.online);
+      setStatus(data);
+      onStudioOnlineChange?.(Boolean(data.online));
+      setFrameLoaded(false);
+      setFrameNonce((n) => n + 1);
+      setNotice(data.message || '已关闭上新工作台（18030）');
+    } catch (e: any) { setError(e?.message || '关闭 18030 服务失败'); }
+    finally { setStarting(false); }
   };
 
   const targetUrl = useMemo(() => {
@@ -167,7 +213,7 @@ export default function ImageStudio({
         <div className="studio-toolbar-left">
           <span className={'studio-live-pill ' + (status.online ? 'online' : 'offline')}>
             <i />
-            {status.online ? '18030 在线' : loading ? '检测中…' : '18030 离线'}
+            {status.online ? '18030 已开启' : loading ? '检测中…' : '18030 已关闭'}
           </span>
 
           <div className="studio-subtabs" role="tablist" aria-label="上新工作台视图">
@@ -197,6 +243,16 @@ export default function ImageStudio({
               {batchStatusLabel}
             </span>
           )}
+          <Button
+            variant="outline"
+            size="sm"
+            className={status.online ? 'studio-stop-btn' : ''}
+            onClick={() => void (status.online ? stopStudio() : startStudio())}
+            disabled={starting || (!status.online && !status.can_start)}
+          >
+            {status.online ? <Power size={14} /> : <Play size={14} />}
+            {starting ? (status.online ? '正在关闭…' : '正在开启…') : status.online ? '关闭 18030' : '开启 18030'}
+          </Button>
 
           {onOpenStampTool && (
             <Button variant="outline" size="sm" onClick={onOpenStampTool}>
@@ -277,9 +333,9 @@ export default function ImageStudio({
       ) : (
         <section className="panel studio-offline-card">
           <div className="studio-offline-badge">明月工作台 · 上新画布 18030</div>
-          <h2>上新工作台尚未启动</h2>
+          <h2>上新工作台已关闭（默认关闭）</h2>
           <p>
-            上新板块已直连 <code>127.0.0.1:18030</code> 生图画布引擎。点击下方按钮即可在后台静默拉起服务并无缝内嵌使用。
+            为节省电脑 CPU 与内存，上新工作台（18030）默认处于关闭状态，且关闭时不会后台轮询。需要自动生图或上架时点击下方按钮一键开启，用完可随时在顶部或左下角一键关闭。
           </p>
           <div className="buttons" style={{ justifyContent: 'center' }}>
             <Button onClick={startStudio} disabled={starting || !status.can_start}>

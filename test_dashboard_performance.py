@@ -204,3 +204,23 @@ class DashboardTests(unittest.TestCase):
             cache.get('error', lambda: int('bad'))
         self.assertFalse(cache.pending)
         self.assertEqual(cache.get('error', build).value, b'a' * 1000)
+
+    def test_state_endpoint_caches_across_polls_and_invalidates_only_on_relevant_writes(self):
+        with patch.object(backend, 'snapshot', wraps=backend.snapshot) as snap:
+            self.assertEqual(self.request('state?shop=A')[0], 200)
+            self.assertEqual(self.request('state?shop=A')[0], 200)
+            self.assertEqual(snap.call_count, 1)
+            # Shop red-dot heartbeats must NOT invalidate /api/state cache.
+            collector.ingest(upload('11', '/api/client/shop-alerts', [{
+                'kind': 'refunds', 'status': 'attention', 'count': 1, 'evidence': 'leaf',
+                'source': 'temu_sidebar_badge_v1', 'sourceUrl': 'https://agentseller.temu.com/main',
+                'targetUrl': 'https://agentseller.temu.com/refunds',
+            }], batch='b'), backend.connect, record_attempt=True)
+            self.assertEqual(self.request('state?shop=A')[0], 200)
+            self.assertEqual(snap.call_count, 1)
+            # Product catalog updates MUST invalidate /api/state cache.
+            collector.ingest(upload('11', '/api/client/products/upload', [{
+                'spuId': '77', 'skcId': '88', 'skuId': '99', 'skuCode': 'CODE-1', 'onSale': True,
+            }], batch='c'), backend.connect, record_attempt=True)
+            self.assertEqual(self.request('state?shop=A')[0], 200)
+            self.assertEqual(snap.call_count, 2)

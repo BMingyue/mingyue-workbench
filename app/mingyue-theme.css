@@ -969,6 +969,36 @@
   background: var(--moon-porcelain) !important;
 }
 
+.sidebottom-studio-toggle {
+  background: var(--moon-input-bg) !important;
+  border-color: var(--border) !important;
+  color: var(--ink-deep) !important;
+}
+
+.sidebottom-studio-toggle:hover:not(:disabled) {
+  border-color: var(--celadon) !important;
+  background: var(--moon-porcelain) !important;
+}
+
+.sidebottom-studio-toggle.is-online {
+  border-color: rgba(185, 74, 72, 0.45) !important;
+  color: #b43c3a !important;
+  background: rgba(185, 74, 72, 0.1) !important;
+}
+
+:root[data-mingyue-preset='ink-night'] .sidebottom-studio-toggle.is-online,
+:root[data-mingyue-preset='ink-night'] .studio-stop-btn {
+  border-color: rgba(248, 113, 113, 0.42) !important;
+  color: #fca5a5 !important;
+  background: rgba(127, 29, 29, 0.28) !important;
+}
+
+:root[data-mingyue-preset='ink-night'] .sidebottom-studio-toggle.is-online:hover:not(:disabled),
+:root[data-mingyue-preset='ink-night'] .studio-stop-btn:hover:not(:disabled) {
+  border-color: rgba(248, 113, 113, 0.68) !important;
+  background: rgba(153, 27, 27, 0.42) !important;
+}
+
 /* ── 顶栏、标题、宣纸卡片与表单统一护眼色调 ── */
 body {
   background-color: var(--background) !important;

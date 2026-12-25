@@ -166,7 +166,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
    }
   };
   void load();
-  const timer = setInterval(load, 15000);
+  const timer = setInterval(load, 45000);
   window.addEventListener('focus', load);
   return () => {
    controller.abort();

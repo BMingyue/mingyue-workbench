@@ -186,7 +186,19 @@ async function wbfDownload(message,sender){
 async function wbfFeatureFetch(path){
  const url=new URL(String(path||''),WORKBENCH_CONFIG.api);
  if(url.origin!==new URL(WORKBENCH_CONFIG.api).origin||!url.pathname.startsWith('/api/features/'))throw new Error('本地功能接口无效');
- const response=await wbBridgeFetch(url,{signal:AbortSignal.timeout(10000)});
+ const isTimeout=err=>/TimeoutError|AbortError/i.test(String(err?.name||''))||/signal timed out|timed?\s*out/i.test(String(err?.message||err||''));
+ const pause=ms=>typeof setTimeout==='function'?new Promise(resolve=>setTimeout(resolve,ms)):Promise.resolve();
+ let response;
+ for(let attempt=0;attempt<2;attempt+=1){
+  try{
+   response=await wbBridgeFetch(url,{signal:AbortSignal.timeout(20000)});
+   break;
+  }catch(error){
+   if(attempt===0&&isTimeout(error)){await pause(400);continue;}
+   if(isTimeout(error))throw new Error('读取本机工作台功能数据超时（工作台繁忙），请稍候重试');
+   throw error;
+  }
+ }
  const data=await response.json();if(!response.ok)throw new Error(data.error||'本地功能数据读取失败');return data;
 }
 async function wbfCurrentMall(sender){

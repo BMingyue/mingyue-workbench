@@ -632,7 +632,7 @@ export default function Patrol({
     const controller = new AbortController();
     const initial = setTimeout(() => { void load(controller.signal); }, 0);
     const tick = () => { if (!document.hidden) void load(controller.signal); };
-    const timer = setInterval(tick, 15000);
+    const timer = setInterval(tick, 45000);
     document.addEventListener('visibilitychange', tick);
     return () => {
       scope.current = '';

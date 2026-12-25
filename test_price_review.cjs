@@ -207,6 +207,41 @@ test('Bridge constrains top-level source page, cookie store and shop identity', 
   assert.deepEqual(calls.at(-1).body,{mall_id:'111',source_url:url});
 });
 
+test('Bridge retries preset fetch once on TimeoutError and surfaces friendly Chinese error on repeated timeout', async () => {
+  const listeners = [];
+  let attempts = 0;
+  let failTimes = 1;
+  const url = 'https://agentseller-us.temu.com/newon/product-select';
+  const context = {URL, AbortSignal, console, WORKBENCH_CONFIG:{api:'http://127.0.0.1:18769'}, chrome:{
+    runtime:{id:'test',onMessage:{addListener:listener => listeners.push(listener)}},
+    cookies:{get:async () => ({value:'111'})},
+  }, wbBridgeFetch:async () => {
+    attempts += 1;
+    if (attempts <= failTimes) {
+      const err = new Error('signal timed out');
+      err.name = 'TimeoutError';
+      throw err;
+    }
+    return {ok:true, json:async () => ({ok:true, price_presets:[]})};
+  }};
+  vm.runInNewContext(fs.readFileSync('browser_extension/workbench-sync.js','utf8'),context);
+  const sender = {id:'test', frameId:0, url, tab:{url}};
+  const send = message => new Promise(resolve => {
+    for (const listener of listeners) if (listener(message,sender,resolve)) return;
+    resolve(null);
+  });
+  const ok = await send({type:'WORKBENCH_PRICE_REVIEW_PRESETS'});
+  assert.equal(ok.ok, true);
+  assert.equal(attempts, 2);
+
+  attempts = 0;
+  failTimes = 5;
+  const failed = await send({type:'WORKBENCH_PRICE_REVIEW_PRESETS'});
+  assert.match(failed.error, /读取本机核价预设超时/);
+  assert.doesNotMatch(failed.error, /signal timed out/);
+  assert.equal(attempts, 2);
+});
+
 const workbenchChrome = path.join(__dirname,'runtime/gpt-chrome/chrome-win64/chrome.exe');
 const systemChrome = process.platform === 'win32' ? path.join(process.env.ProgramFiles || 'C:/Program Files',
   'Google/Chrome/Application/chrome.exe') : '';

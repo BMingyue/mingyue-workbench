@@ -393,6 +393,12 @@ def _init(db):
    mall_id TEXT NOT NULL,spu_id TEXT NOT NULL,stat_date TEXT NOT NULL,dimension INTEGER NOT NULL,
    payload TEXT NOT NULL,captured TEXT NOT NULL,PRIMARY KEY(mall_id,spu_id,stat_date,dimension));
  CREATE INDEX IF NOT EXISTS idx_product_daily_flow_mall_date ON product_daily_flow(mall_id,stat_date DESC);
+ CREATE INDEX IF NOT EXISTS idx_products_mall_skc
+   ON collector_records(mall_id, CAST(json_extract(payload,'$.skcId') AS TEXT))
+   WHERE dataset='products';
+ CREATE INDEX IF NOT EXISTS idx_products_mall_spu
+   ON collector_records(mall_id, CAST(json_extract(payload,'$.spuId') AS TEXT))
+   WHERE dataset='products';
  CREATE TABLE IF NOT EXISTS collector_order_days(
    mall_id TEXT NOT NULL,order_date TEXT NOT NULL,captured TEXT NOT NULL,complete INTEGER NOT NULL,
    PRIMARY KEY(mall_id,order_date));

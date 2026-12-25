@@ -32,7 +32,7 @@ export function useCollectorPoll(
       if (!document.hidden) void load();
     };
     tick();
-    const timer = window.setInterval(tick, 15_000);
+    const timer = window.setInterval(tick, 45_000);
     document.addEventListener('visibilitychange', tick);
     return () => {
       window.clearInterval(timer);

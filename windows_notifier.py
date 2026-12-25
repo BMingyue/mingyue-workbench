@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import subprocess
+import sqlite3
 import sys
 import threading
 import time
@@ -573,24 +574,28 @@ def status_for_mall(connect, mall_id='', now=None):
     items_map = {}
     mall = str(mall_id or '').strip()
     with connect() as db:
-        init(db)
-        if mall:
-            rows = db.execute(
-                "SELECT * FROM shop_alert_notifications WHERE mall_id=? AND cleared_at=''",
-                (mall,),
-            ).fetchall()
-            for r in rows:
-                last_dt = _parse_iso(r['last_notified_at'])
-                next_dt = (last_dt + timedelta(seconds=repeat_seconds)) if last_dt else None
-                sec_left = max(0, int((next_dt - current_now).total_seconds())) if next_dt else 0
-                items_map[r['alert_key']] = {
-                    'badgeKind': r['badge_kind'],
-                    'firstNotifiedAt': r['first_notified_at'],
-                    'lastNotifiedAt': r['last_notified_at'],
-                    'notifyCount': int(r['notify_count'] or 1),
-                    'nextRemindAt': next_dt.isoformat() if next_dt else '',
-                    'secondsUntilNext': sec_left,
-                }
+        try:
+            if mall:
+                rows = db.execute(
+                    "SELECT * FROM shop_alert_notifications WHERE mall_id=? AND cleared_at=''",
+                    (mall,),
+                ).fetchall()
+                for r in rows:
+                    last_dt = _parse_iso(r['last_notified_at'])
+                    next_dt = (last_dt + timedelta(seconds=repeat_seconds)) if last_dt else None
+                    sec_left = max(0, int((next_dt - current_now).total_seconds())) if next_dt else 0
+                    items_map[r['alert_key']] = {
+                        'badgeKind': r['badge_kind'],
+                        'firstNotifiedAt': r['first_notified_at'],
+                        'lastNotifiedAt': r['last_notified_at'],
+                        'notifyCount': int(r['notify_count'] or 1),
+                        'nextRemindAt': next_dt.isoformat() if next_dt else '',
+                        'secondsUntilNext': sec_left,
+                    }
+        except sqlite3.OperationalError as error:
+            if 'no such table' not in str(error).lower():
+                raise
+            init(db)
     return {
         'enabled': cfg['enabled'],
         'repeatMinutes': cfg['repeat_minutes'],
@@ -657,7 +662,7 @@ def trigger_check_async(connect, mall_id=None):
             _TRIGGER_WORKER = worker
 
 
-def start_background_monitor(connect, interval_seconds=15):
+def start_background_monitor(connect, interval_seconds=60):
     """Run periodic check for 10-minute unhandled repeat notifications."""
     global _MONITOR_STARTED
     with _MONITOR_LOCK:

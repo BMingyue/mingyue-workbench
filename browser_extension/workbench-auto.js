@@ -1257,7 +1257,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
    const mall=String(identity.current_mall_id||'');
    const browser=await wbBrowserIdentity();
    const body={mall_id:mall,task_type:'accelerator_status',client_id:browser.client_id};
-   const response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/collector-accelerator-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
+   const response=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/collector-accelerator-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
    const queued=await response.json().catch(async()=>({error:await response.text().catch(()=>'')}));
    if(!response.ok || queued.error){
     throw Error(queued.error||queued.message||('请求加速器采集失败 HTTP '+response.status));
@@ -1377,7 +1377,7 @@ function wbStorageRemove(key){
  return typeof storage.remove==='function' ? storage.remove(key) : storage.set({[key]:null});
 }
 async function wbControlPost(body){
- const r=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/collector-control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:chrome.runtime.getManifest().version,...body}),signal:AbortSignal.timeout(5000)});
+ const r=await wbBridgeFetch(WORKBENCH_CONFIG.api+'/api/bridge/collector-control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:chrome.runtime.getManifest().version,...body}),signal:AbortSignal.timeout(10000)});
  if(!r.ok)throw Error('本地采集控制连接失败');return r.json();
 }
 async function wbReportCommandFinish(receipt){

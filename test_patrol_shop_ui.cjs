@@ -1056,6 +1056,7 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   assert.deepEqual(await newLaunchPanel.locator('article strong').allTextContents(),['SPU 993']);
    result.checks.push('新品上新盯防五卡、阶段与类目筛选');
   await page.setViewportSize({width:375,height:812});
+  await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished)));
   assert(await newLaunchPanel.evaluate(node=>node.scrollWidth<=node.clientWidth&&document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1540,height:1040});
   inventoryMonitoring=undefined;newLaunchMonitoring=undefined;trafficNewPending=0;
