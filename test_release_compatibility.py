@@ -103,6 +103,12 @@ class ReleaseCompatibilityTests(unittest.TestCase):
             self.assertFalse(module.managed('maintenance/data/private.json'))
             self.assertFalse(module.managed('data/private.json'))
 
+    def test_every_production_release_file_is_managed_by_installers(self):
+        for name in builder.PRODUCTION:
+            for module in (update_workbench, delta_update_workbench):
+                with self.subTest(file=name, module=module.__name__):
+                    self.assertTrue(module.managed(name), f'{module.__name__} omits {name}')
+
 
 if __name__ == '__main__':
     unittest.main()

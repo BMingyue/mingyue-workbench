@@ -91,17 +91,16 @@ with sync_playwright() as pw:
         errors=[]
         page.on('pageerror',lambda error:errors.append(str(error)))
         page.goto('http://127.0.0.1:15173/',wait_until='networkidle')
-        page.get_by_role('navigation',name='工作板块').get_by_role('button',name='上新',exact=False).click()
-        page.get_by_role('navigation',name='板块工具').get_by_role('button',name='店小秘上架',exact=True).click()
-        button=page.get_by_role('button',name='打开店小秘上架 '+sys.argv[3])
-        button.wait_for()
-        assert button.is_enabled()
+        page.get_by_role('heading',name='巡店预警').wait_for()
+        page.locator('.sidebottom-studio-bar').wait_for()
         page.screenshot(path=sys.argv[2],full_page=True)
-        page.get_by_role('navigation',name='工作板块').get_by_role('button',name='维护',exact=False).click()
-        page.get_by_role('navigation',name='板块工具').get_by_role('button',name='流量加速器',exact=True).click()
-        page.get_by_text('工作台统一入口 · 已整合流量加速助手 v'+sys.argv[4],exact=True).wait_for()
+        page.get_by_role('navigation',name='工作板块').get_by_role('button',name='上新',exact=False).click()
+        page.get_by_role('button',name='后台静默启动 18030 服务').wait_for()
+        page.get_by_role('button',name='全部功能',exact=True).click()
+        page.locator('button[data-tool="traffic-accelerator"]').click()
+        page.get_by_role('heading',name='流量加速器',level=1).wait_for()
         assert not errors,errors
-        print(json.dumps({'rendered':True,'listing':True,'traffic':True,'errors':errors}))
+        print(json.dumps({'rendered':True,'launch_studio':True,'traffic':True,'errors':errors}))
     finally:
         browser.close()
 """

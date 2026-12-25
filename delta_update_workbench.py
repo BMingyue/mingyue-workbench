@@ -22,7 +22,7 @@ PRIVATE_PARTS = {'data','state','logs','__pycache__','.git','.migration','.opena
 PRIVATE_NAMES = {'cookies','login data','bridge-token','token','token.json','credentials.json','secrets.json',
                  'config.json','state.json','protected.json','cleanup.jsonl'}
 ROOT_FILES = {
- 'backend.py','merchant.py','collector.py','operations.py','sync_audit.py','collector_control.py',
+ 'backend.py','dashboard_cache.py','merchant.py','collector.py','operations.py','sync_audit.py','collector_control.py',
  'browser_runtime.py','image_studio_bridge.py','image_stamp.py','activity_jobs.py','activity_enrollment.py',
  'price_window.py','feature_tools.py','patrol_health.py','patrol_traffic.py','colleague_browser.py',
  'price_review.py','price_adjustment_sheet.py','product_tracking.py',
