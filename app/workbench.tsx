@@ -1,6 +1,6 @@
 'use client';
 import {batchSearchHint, batchSearchPlaceholder, handleBatchSearchPaste, matchesBatchSearch, parseBatchSearchQuery, skuSearchFields} from './batch-search';
-import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import {
   ArrowLeftRight,
   CalendarDays,
@@ -38,7 +38,9 @@ import CollectorProgress, {
   FullCollectionButton, fullCollectionTask, latestCollectionEnd, useCollectionEnd, useCollectorControl,
 } from './collector-progress';
 import MingyueSnowfall, {type SnowDensity} from './mingyue-snowfall';
+import './winter-scenes.css';
 import MingyueScenery from './mingyue-scenery';
+import {LandscapeAtmosphere, landscapeForTool} from './landscape-atmosphere';
 import {RabbitGuide, RabbitStage, useMingyueDialog} from './mingyue-rabbit';
 import {FortuneDialog, FortuneEntryButton} from './mingyue-fortune';
 import {FORTUNE_LOTS, readDailyFortune, type FortuneLot} from './mingyue-fortune-data';
@@ -210,6 +212,29 @@ function Empty({ title, detail, children }: any) {
 export default function Workbench() {
   return <WorkbenchModeProvider><WorkbenchContent /></WorkbenchModeProvider>;
 }
+
+function WorkbenchPanorama({children}: {children: ReactNode}) {
+  const scene = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = scene.current;
+    if (!element) return;
+    let reading = false;
+    const syncContrast = () => {
+      // Hysteresis keeps small trackpad movements from pulsing the scenery.
+      const next = window.scrollY > (reading ? 12 : 40);
+      if (next === reading) return;
+      reading = next;
+      element.dataset.reading = String(reading);
+    };
+    syncContrast();
+    window.addEventListener('scroll', syncContrast, {passive: true});
+    return () => window.removeEventListener('scroll', syncContrast);
+  }, []);
+
+  return <div ref={scene} className="workbench-panorama">{children}</div>;
+}
+
 function WorkbenchContent() {
   const {professional} = useWorkbenchMode();
   const [tab, updateTab] = useState('patrol'),
@@ -270,6 +295,7 @@ function WorkbenchContent() {
     }
   }, [studioBusy, studioOnline]);
   const sectionId = sectionForTab(tab);
+  const landscape = landscapeForTool(sectionId, tab);
   const currentSection = sections.find(section => section.id === sectionId)!;
   const currentTool = nav.find(tool => tool.id === tab);
   const isStudioPage = tab === 'images';
@@ -357,9 +383,7 @@ function WorkbenchContent() {
   const [storedShops, setStoredShops] = useState<StoredShop[]>([]);
   const [selectedShop, setSelectedShop] = useState<SelectedShop | null>(null);
   const [shopSwitcherOpen, setShopSwitcherOpen] = useState(false);
-  const [shopAnchor, setShopAnchor] = useState({top: 80, right: 16});
   const shopSwitcher = useMingyueDialog(shopSwitcherOpen);
-  const shopSwitcherButton = useRef<HTMLButtonElement>(null);
   const [heartbeatNow, setHeartbeatNow] = useState(Date.now);
   const [moonlight, setMoonlight] = useState(false);
   const [snowDensity, setSnowDensity] = useState<SnowDensity>('medium');
@@ -414,11 +438,6 @@ function WorkbenchContent() {
     setTab('product-tracking');
   }
   function openShopSwitcher() {
-    const anchor = shopSwitcherButton.current?.getBoundingClientRect();
-    setShopAnchor({
-      top: anchor ? Math.max(12, Math.min(anchor.bottom + 8, window.innerHeight - 240)) : 80,
-      right: anchor ? Math.max(12, window.innerWidth - anchor.right) : 16,
-    });
     setShopSwitcherOpen(true);
   }
   const browserShopOptions = browserShops.map(client => {
@@ -872,15 +891,11 @@ function WorkbenchContent() {
       <div className="mingyue-eyecare-lift" aria-hidden="true" />
       <div className="mingyue-eyecare-veil" aria-hidden="true" />
       <div className="mingyue-eyecare-warm" aria-hidden="true" />
-      <div className="ambient-backdrop" aria-hidden="true">
+      <div className="ambient-backdrop" data-section={sectionId} data-tool={tab} data-scene={landscape} aria-hidden="true">
         <div className="ambient-custom-bg" />
-        <div className="ambient-orb" />
-        <img
-          src="/assets/mingyue/bg-snow-landscape.webp"
-          alt=""
-          className="ambient-snow-landscape"
-          decoding="async"
-        />
+        <WorkbenchPanorama key={tab}>
+          <LandscapeAtmosphere scene={landscape} density={snowDensity} />
+        </WorkbenchPanorama>
         <MingyueScenery paused={isStudioPage} />
         <MingyueSnowfall paused={isStudioPage} density={snowDensity} />
       </div>
@@ -908,6 +923,8 @@ function WorkbenchContent() {
         <FortuneDialog open={fortuneOpen} onOpenChange={setFortuneOpen} onLotChange={setFortuneLot} />
       </div>
       <div
+        data-section={sectionId}
+        data-tool={tab}
         className={
           'shell ' +
           (professional ? 'workbench-professional' : 'workbench-simple') +
@@ -957,7 +974,6 @@ function WorkbenchContent() {
         </aside>
         <main className={isStudioPage ? 'is-studio-page' : tab === 'patrol' ? 'is-patrol-page' : ''}>
           <header className="workbench-masthead">
-            <div className="masthead-landscape" aria-hidden="true" />
             <div className="header-left">
               <button
                 type="button"
@@ -989,7 +1005,6 @@ function WorkbenchContent() {
             <WorkspaceStoreRow mall={scopeMall} clientId={scopeClientId}
               localCollection={['product-tracking', 'product-sync', 'analysis'].includes(tab)} shopSwitcher={
               <Button
-                ref={shopSwitcherButton}
                 variant="outline"
                 size="sm"
                 aria-haspopup="dialog"
@@ -1021,7 +1036,6 @@ function WorkbenchContent() {
             {tab === 'collector' && !settingsOpen && collectorBar}
           </section>
           <dialog ref={shopSwitcher} className="shop-switcher-dialog" aria-labelledby="shop-switcher-title"
-            style={{'--shop-anchor-top': `${shopAnchor.top}px`, '--shop-anchor-right': `${shopAnchor.right}px`} as CSSProperties}
             onCancel={event => {event.preventDefault(); setShopSwitcherOpen(false);}}
             onClick={event => {if (event.target === event.currentTarget) setShopSwitcherOpen(false);}}>
             {shopSwitcherOpen && <div className="shop-switcher-sheet">

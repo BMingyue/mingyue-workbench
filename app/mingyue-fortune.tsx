@@ -12,6 +12,7 @@ import {
   type FortuneLot,
 } from "./mingyue-fortune-data";
 import { playMingyueSound } from "./mingyue-sound";
+import { FortuneSlip } from "./fortune-slip";
 import { BambooStage } from "./fortune-stage";
 import { drawMs, shakeMs } from "./fortune-scene";
 import "./mingyue-fortune.css";
@@ -33,13 +34,6 @@ const gradeOptions: Array<[FortuneGradeCode, string]> = [
   ["humble", "下签"],
 ];
 
-function formatGradeColor(code: FortuneGradeCode) {
-  if (code === "supreme") return "#b54a3d";
-  if (code === "auspicious") return "#b47a37";
-  if (code === "humble") return "#6c6970";
-  return "#4b7b72";
-}
-
 export function FortuneEntryButton({
   onOpen,
   lot,
@@ -54,109 +48,6 @@ export function FortuneEntryButton({
       </span>
       <span>{lot ? `${lot.grade} · 今日灵签` : "明月灵签 · 求今日签"}</span>
     </button>
-  );
-}
-
-function StarRating({ score }: { score: number }) {
-  return (
-    <span className="fortune-stars" aria-label={`${score}星`}>
-      {"★★★★★".split("").map((star, i) => (
-        <i key={i} className={i < score ? "on" : ""}>
-          {star}
-        </i>
-      ))}
-    </span>
-  );
-}
-
-function FortuneSlip({
-  lot,
-  calendar,
-}: {
-  lot: FortuneLot;
-  calendar: ReturnType<typeof getFortuneCalendar>;
-}) {
-  return (
-    <div className="fortune-slip" data-fortune-slip>
-      <div className="fortune-slip-ribbon">明月灵签 · {lot.numberLabel}</div>
-      <div className="fortune-slip-heading">
-        <div>
-          <span
-            className="fortune-grade"
-            style={{ backgroundColor: formatGradeColor(lot.gradeCode) }}
-          >
-            {lot.grade}
-          </span>
-          <h2>{lot.title}</h2>
-          <p>{lot.hexagram}</p>
-        </div>
-        <span className="fortune-slip-seal" aria-hidden="true">
-          {lot.grade}
-        </span>
-      </div>
-      <div className="fortune-sutra">
-        <span>{lot.element}</span>
-        <span>
-          {calendar.solarTerm} · {calendar.solarTermNote}
-        </span>
-        <span>{calendar.ganzhiDay}</span>
-      </div>
-      <div className="fortune-poem">
-        {lot.poem.map((line) => (
-          <p key={line}>{line}</p>
-        ))}
-      </div>
-      <div className="fortune-reading-grid">
-        <section>
-          <h3>签解</h3>
-          <p>{lot.interpretation}</p>
-          <p className="fortune-allusion">{lot.allusion}</p>
-        </section>
-        <section>
-          <h3>经商心法</h3>
-          <p>{lot.commerceNote}</p>
-        </section>
-      </div>
-      <div className="fortune-yi-ji">
-        <section>
-          <h3>今日宜</h3>
-          <div>
-            {lot.yi.map((item) => (
-              <span key={item}>◇ {item}</span>
-            ))}
-          </div>
-        </section>
-        <section>
-          <h3>今日忌</h3>
-          <div>
-            {lot.ji.map((item) => (
-              <span key={item}>× {item}</span>
-            ))}
-          </div>
-        </section>
-      </div>
-      <div className="fortune-dimensions">
-        {Object.values(lot.dimensions).map((item) => (
-          <div key={item.label}>
-            <div className="fortune-dimension-label">
-              <span>{item.label}</span>
-              <StarRating score={item.score} />
-            </div>
-            <small>{item.comment}</small>
-          </div>
-        ))}
-      </div>
-      <div className="fortune-lucky">
-        <div>
-          <span className="fortune-color-chip" style={{ backgroundColor: lot.lucky.colorHex }} />
-          <strong>开运色 · {lot.lucky.colorName}</strong>
-        </div>
-        <span>吉时 · {lot.lucky.hour}</span>
-        <span>财神吉位 · {calendar.wealthDirection}</span>
-        <span>喜神吉位 · {calendar.joyDirection}</span>
-        <span>随身锦囊 · {lot.lucky.charm}</span>
-      </div>
-    </div>
   );
 }
 
@@ -177,6 +68,7 @@ export function FortuneDialog({
   const [calendar, setCalendar] = useState(() => getFortuneCalendar());
   const [lot, setLot] = useState<FortuneLot | null>(null);
   const [pendingLot, setPendingLot] = useState<FortuneLot | null>(null);
+  const [fresh, setFresh] = useState(false);
   const [phase, setPhase] = useState<FortunePhase>("idle");
   const [unlocked, setUnlocked] = useState(false);
   const [override, setOverride] = useState<Override>(defaultOverride);
@@ -193,13 +85,17 @@ export function FortuneDialog({
   useEffect(() => {
     const element = dialog.current;
     if (!element) return;
-    if (open && !element.open) element.showModal();
+    if (open && !element.open) {
+      element.showModal();
+      element.scrollTop = 0;
+    }
     if (!open && element.open) element.close();
   }, [open]);
 
   useEffect(() => {
     if (!open) {
       stopLongPress();
+      setFresh(false);
       setUnlocked(false);
       setPendingLot(null);
       return;
@@ -294,6 +190,7 @@ export function FortuneDialog({
     timers.current = [];
     const chosen = drawFortune(override.mode === "normal" ? {} : override);
     startedAt.current = performance.now();
+    setFresh(true);
     setPendingLot(chosen);
     setPhase("shaking");
     playMingyueSound("bamboo");
@@ -332,6 +229,8 @@ export function FortuneDialog({
     <dialog
       ref={dialog}
       className="fortune-dialog"
+      data-phase={phase}
+      style={{ "--rise-duration": `${drawMs - shakeMs}ms` } as React.CSSProperties}
       aria-labelledby="fortune-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -409,7 +308,7 @@ export function FortuneDialog({
               </div>
             </>
           )}
-          {phase === "revealed" && lot && <FortuneSlip lot={lot} calendar={calendar} />}
+          {!showStage && <FortuneSlip lot={lot} calendar={calendar} fresh={fresh} />}
           {unlocked && (
             <div className="fortune-secret-box" aria-label="司命密匣">
               <div className="fortune-secret-title">司命密匣</div>

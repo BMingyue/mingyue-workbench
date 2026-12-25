@@ -229,28 +229,24 @@
   background-color: rgba(255, 253, 245, var(--mingyue-lift-alpha));
 }
 
-/* ── 皓月天幕背景层 + Nano Banana 古风摆件 ── */
-.ambient-backdrop {
+/* The interactive sky follows the heading. Paper and scenery stay in the viewport. */
+.ambient-backdrop[data-section] {
+  position: absolute;
+  container-type: inline-size;
+  background: none;
   user-select: none;
-  background:
-    radial-gradient(640px 640px at 88% 6%, rgba(226, 211, 175, 0.26), rgba(188, 208, 210, 0.1) 44%, transparent 72%),
-    radial-gradient(840px 520px at 14% 96%, rgba(57, 105, 120, 0.08), transparent 64%),
-    linear-gradient(180deg, var(--moon-paper) 0%, var(--moon-paper-end) 100%) !important;
 }
 
-:root[data-mingyue-preset='ink-night'] .ambient-backdrop {
+.ambient-backdrop[data-section]::before {
+  position: fixed;
+  mask-image: none;
   background:
-    radial-gradient(630px 540px at 89% 9%, rgba(99, 132, 161, 0.21), transparent 72%),
-    linear-gradient(180deg, var(--moon-paper), var(--moon-paper-end)) !important;
-}
-
-.ambient-backdrop::before {
-  background-image: radial-gradient(rgba(37, 76, 89, 0.036) 1px, transparent 1px) !important;
-  background-size: 28px 28px !important;
+    radial-gradient(ellipse at 85% 85%, color-mix(in srgb, var(--scene-light) 55%, transparent), transparent 75%),
+    linear-gradient(var(--scene-light), var(--moon-paper) 54%, var(--moon-paper-end));
 }
 
 .ambient-custom-bg {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background-image: var(--mingyue-bg-image);
   background-size: var(--mingyue-bg-size);
@@ -259,64 +255,33 @@
   opacity: var(--mingyue-bg-opacity);
 }
 
-.ambient-orb {
-  opacity: .45;
-  width: 420px !important;
-  height: 420px !important;
-  top: -120px !important;
-  right: -60px !important;
-  background: radial-gradient(
-    circle at 46% 48%,
-    rgba(255, 249, 232, 0.45) 0%,
-    rgba(222, 203, 162, 0.18) 38%,
-    transparent 74%
-  ) !important;
-  filter: blur(22px) !important;
-}
-
-@keyframes moonBranchSway {
-  0%, 100% { transform: translate3d(0, 0, 0) rotate(-1.3deg); }
-  46% { transform: translate3d(-4px, 4px, 0) rotate(1.1deg); }
-  73% { transform: translate3d(-2px, 2px, 0) rotate(0.25deg); }
-}
-
 .mingyue-scenery {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-.scenery-branch-sway {
+.scenery-canopy {
+  opacity: 0;
   position: absolute;
-  top: -12px;
-  right: 0;
+  inset: 0 0 auto auto;
   width: min(142px, 29vw);
-  transform-origin: 94% 10%;
-  animation: moonBranchSway 21s ease-in-out infinite;
+  height: 82px;
 }
 
-.ambient-ornament-moon {
-  display: block;
-  width: 100%;
-  opacity: var(--mingyue-ornament-opacity);
-  transform-origin: 94% 10%;
-  filter: drop-shadow(0 2px 9px rgba(240, 247, 243, 0.56));
-  transition: opacity 0.25s ease;
+.scenery-canopy[data-branch-shaken='true'] {
+  background: radial-gradient(ellipse at top right, #ffde9a44, transparent 72%);
+  animation: sceneryStillFade 1.2s ease-out both;
 }
 
-.ambient-ornament-moon[data-branch-shaken='true'] {
-  animation: sceneryBranchShake 1.2s ease-out;
-}
-
-@keyframes sceneryBranchShake {
-  19% { transform: rotate(-4deg) translateY(3px); }
-  43% { transform: rotate(2.8deg); }
-  68% { transform: rotate(-1.5deg); }
-  87% { transform: rotate(.6deg); }
+.mingyue-scenery [data-scenery-ripples] {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
 }
 
 .scenery-boat-course {
-  position: absolute;
+  position: fixed;
   left: 55%;
   bottom: 6.3%;
   width: clamp(92px, 11.2vw, 174px);
@@ -380,113 +345,92 @@
   100% { opacity: 0; transform: translate(-50%, -50%) scale(1.35); }
 }
 
-.scenery-crane {
-  --crane-offset: 56vw;
-  --crane-start: -7vw;
-  --crane-heading: 1;
-  --crane-opacity: .9;
+/* This flight corridor scrolls away with the heading, above the store bar.
+   It never stretches across the navigation or the ledger. */
+[data-scenery-cranes] {
   position: absolute;
-  width: clamp(104px, 10.5vw, 158px);
-  opacity: 0;
-  animation: sceneryCraneFlight 6.8s linear both;
+  container-type: inline-size;
+  top: 4px;
+  left: max(710px, 37%);
+  right: 33%;
+  height: 78px;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--ink-deep) 68%, var(--celadon));
+  opacity: calc(.76 * var(--mingyue-ornament-opacity));
+  mask-image: linear-gradient(90deg, transparent, black 18%, black 82%, transparent);
 }
 
-.scenery-crane[data-crane-direction='west'] {
-  --crane-offset: -56vw;
-  --crane-start: 7vw;
-  --crane-heading: -1;
+.scenery-crane {
+  position: absolute;
+  top: 24px;
+  left: 0;
+  width: clamp(26px, 2.1vw, 42px);
+  animation: sceneryCraneFlight 9s linear both;
 }
 
-.scenery-crane[data-scenery-crane='pointer'] { --crane-start: 0px; }
-.scenery-crane[data-scenery-crane='ambient'] {
-  --crane-start: -25vw;
-  --crane-offset: 83vw;
-  --crane-opacity: .78;
-  animation-duration: 9s;
-  width: clamp(86px, 8.6vw, 130px);
+.scenery-crane[data-crane-direction="west"] {
+  animation-direction: reverse;
 }
 
-.scenery-crane[data-scenery-crane='ambient'][data-crane-direction='west'] {
-  --crane-start: 25vw;
-  --crane-offset: -83vw;
+.scenery-crane:nth-child(2) {
+  top: 48px;
+  width: clamp(22px, 1.65vw, 32px);
+  animation-duration: 10.4s;
+  opacity: .8;
 }
 
 .scenery-crane-art {
   display: block;
   width: 100%;
   height: auto;
-  scale: var(--crane-heading) 1;
-  filter: drop-shadow(0 2px 3px rgba(49, 65, 63, .13));
-  animation: sceneryCraneGlide 4s ease-in-out infinite;
+  animation: sceneryCraneGlide 3.8s ease-in-out infinite;
 }
 
-:root[data-mingyue-preset='parchment-warm'] .scenery-crane-art {
-  filter: drop-shadow(0 2px 3px rgba(95, 68, 41, .16));
+.scenery-crane[data-crane-direction="west"] .scenery-crane-art {
+  scale: -1 1;
 }
 
-:root[data-mingyue-preset='moon-ivory'] .scenery-crane-art {
-  filter: drop-shadow(0 2px 4px rgba(73, 84, 95, .15));
-}
-
-:root[data-mingyue-preset='ink-night'] .scenery-crane-art {
-  filter: brightness(.95) drop-shadow(0 0 8px rgba(208, 228, 244, .22));
+:root[data-mingyue-preset="ink-night"] [data-scenery-cranes] {
+  color: #aec9d1;
+  opacity: calc(.6 * var(--mingyue-ornament-opacity));
 }
 
 @keyframes sceneryCraneFlight {
-  from { transform: translate(var(--crane-start), 14px); }
-  16%, 73% { opacity: var(--crane-opacity); }
-  to { transform: translate(var(--crane-offset), -38px); opacity: 0; }
+  from { transform: translate3d(-100%, 5px, 0); }
+  50% { transform: translate3d(calc(50cqw - 50%), -6px, 0); }
+  to { transform: translate3d(100cqw, -9px, 0); }
 }
 
 @keyframes sceneryCraneGlide {
-  0%, 100% { transform: translateY(5px) rotate(2deg); }
-  50% { transform: translateY(-5px) rotate(-2.4deg); }
+  0%, 100% { transform: translateY(0); }
+  10%, 34% { transform: translateY(1px); }
+  22%, 48% { transform: translateY(-1.5px); }
 }
 
 @media (max-width: 850px) {
   .scenery-boat-course { left: 62%; bottom: 5%; }
-  .scenery-branch-sway { width: min(255px, 42vw); }
+  .scenery-canopy { top: 144px; height: 60px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .scenery-boat-course { transform: translateX(-50%); }
-  .scenery-ripple, .scenery-crane { animation: sceneryStillFade 1.2s ease-out both; animation-duration: 1.2s !important; }
+  .scenery-ripple { animation: sceneryStillFade 1.2s ease-out both; animation-duration: 1.2s !important; }
   .scenery-ripple { transform: translate(-50%, -50%); }
-  .scenery-crane-art { animation: none; }
+  [data-scenery-cranes] { visibility: hidden; }
 }
 
 @keyframes sceneryStillFade {
   24% { opacity: calc(.68 * var(--mingyue-ornament-opacity)); }
 }
 
-.mingyue-scenery[data-scenery-paused='true'] .scenery-branch-sway { animation-play-state: paused; }
-
-.ambient-snow-landscape,
 .mingyue-snowfall {
-  position: absolute;
+  position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
-  transition: opacity 0.25s ease;
-}
-
-.ambient-snow-landscape {
-  object-fit: cover;
-  object-position: center bottom;
-  mask-image: linear-gradient(to bottom, transparent 12%, rgba(0, 0, 0, 0.8) 51%, #000 78%);
-  opacity: calc(var(--snow-landscape-opacity) * var(--mingyue-ornament-opacity) * .21);
-  filter: var(--snow-landscape-filter);
-}
-
-.mingyue-snowfall {
-  opacity: calc(.57 * var(--mingyue-ornament-opacity));
-  mask-image: linear-gradient(180deg, black 7%, #0004 24%, #0003 88%, black);
-}
-
-:root[data-mingyue-preset='ink-night'] .ambient-ornament-moon {
-  opacity: calc(0.52 * var(--mingyue-ornament-opacity));
-  filter: brightness(0.84) saturate(0.82) drop-shadow(0 0 12px rgba(166, 210, 239, 0.21));
+  opacity: calc(.48 * var(--mingyue-ornament-opacity));
+  mask-image: linear-gradient(180deg, black 7%, #0003 24%, #0002 88%, #0006);
 }
 
 /* ── 左侧宣纸素栏（全站无毛玻璃）& 红色朱砂「月」印品牌区 ── */
@@ -1658,13 +1602,12 @@ h2 {
 .shop-return:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
 
 .shop-switcher-dialog {
-  --shop-top: clamp(12px, var(--shop-anchor-top), max(12px, calc(100dvh - 240px)));
   position: fixed;
-  inset: var(--shop-top) min(var(--shop-anchor-right), max(12px, calc(100vw - 444px))) auto auto;
-  margin: 0;
+  inset: 0;
+  margin: auto;
   padding: 0;
-  width: min(420px, calc(100vw - 24px));
-  max-height: calc(100dvh - var(--shop-top) - 12px);
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
   overflow: auto;
   overscroll-behavior: contain;
   color: var(--ink-deep);
@@ -1894,7 +1837,7 @@ h2 {
 .patrol-alert-item { border-bottom: 1px solid var(--moon-hairline); }
 .patrol-alert-item:not(.patrol-alert-item + .patrol-alert-item) { border-top: 1px solid var(--moon-hairline); }
 .patrol-alert-item:is(:hover, :focus-within) {
-  background: var(--moon-paper-grain) var(--moon-sheet-hover);
+  background: color-mix(in srgb, var(--celadon) 11%, transparent);
   box-shadow: inset 2px 0 var(--celadon);
 }
 #patrol-health .patrol-alert-item:is(:hover, :focus-within) { box-shadow: inset 2px 0 var(--cinnabar); }
@@ -2014,6 +1957,10 @@ td {
 tbody tr:hover {
   background: var(--moon-table-hover) !important;
   box-shadow: inset 2px 0 var(--celadon);
+}
+
+.product-status-list tbody tr[data-spu-id]:hover {
+  background: color-mix(in srgb, var(--celadon) 11%, transparent) !important;
 }
 
 tr.sku-unjoined,

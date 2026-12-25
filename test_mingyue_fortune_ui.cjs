@@ -99,6 +99,32 @@ const version = JSON.parse(fs.readFileSync(path.join(__dirname, 'workbench-relea
   for (const token of ['签解', '经商心法', '今日宜', '今日忌', '事业开单', '财运利润', '贵人协作', '心境健康', '开运色', '财神吉位']) {
     assert(slipText.includes(token), `slip missing ${token}`);
   }
+  const slip = dialog.locator('[data-fortune-slip]');
+  assert.equal(await slip.getAttribute('data-fresh'), 'true');
+  const bounds = await dialog.boundingBox();
+  assert.equal(bounds.width, page.viewportSize().width);
+  assert.equal(bounds.height, page.viewportSize().height);
+  assert.equal(await dialog.evaluate(el => getComputedStyle(el).borderWidth), '0px');
+  pass('灵签全屏无外框，寺庙到木案连续铺满视口');
+  const poem = slip.locator('.fortune-poem p');
+  assert.equal(await poem.count(), 4);
+  const columns = await poem.evaluateAll(lines => lines.map(line => ({
+    writing: getComputedStyle(line).writingMode,
+    left: line.getBoundingClientRect().left,
+  })));
+  assert(columns.every(({writing, left}, index) =>
+    writing === 'vertical-rl' && (!index || left < columns[index - 1].left)));
+  await slip.evaluate(async desk => {
+    const dialog = desk.closest('dialog');
+    const surfaces = [getComputedStyle(dialog, '::after'), getComputedStyle(desk.querySelector('.fortune-paper'))];
+    await Promise.all(surfaces.map(surface => {
+      const source = surface.backgroundImage.match(/url\("([^"]+)"\)/);
+      const image = new Image();
+      image.src = source[1];
+      return image.decode();
+    }));
+  });
+  pass('木案和纸纹加载成功，四列签诗由右向左竖排');
   const normalLot = await dialog.locator('[data-fortune-slip] .fortune-slip-ribbon').innerText();
   pass(`正常动画揭晓签笺（${normalLot}）并渲染完整解签信息`);
 
@@ -107,6 +133,9 @@ const version = JSON.parse(fs.readFileSync(path.join(__dirname, 'workbench-relea
   await page.locator('.fortune-dialog [data-fortune-slip]').waitFor({state: 'visible'});
   assert.equal(await page.locator('.fortune-slip-ribbon').innerText(), normalLot);
   assert.equal(await page.locator('.fortune-draw-button').count(), 0);
+  assert.equal(await slip.getAttribute('data-fresh'), null);
+  assert.equal(await slip.evaluate(el => el.getAnimations({subtree:true}).length), 0);
+  pass('重看今日签直接显示签解，不重复落印');
   pass('刷新后保持同一支当日灵签且不显示重抽按钮');
 
   // Secret Door 1: 5 rapid clicks on seal
@@ -162,6 +191,8 @@ const version = JSON.parse(fs.readFileSync(path.join(__dirname, 'workbench-relea
         const bf = [...document.querySelectorAll('.fortune-dialog, .fortune-dialog *')]
           .filter(el => getComputedStyle(el).backdropFilter !== 'none').length;
         return {
+          titleInk: getComputedStyle(dlg.querySelector('.fortune-slip-heading h2')).color,
+          readingInk: getComputedStyle(dlg.querySelector('.fortune-reading h3')).color,
           dlgRight: Math.round(dlg.getBoundingClientRect().right),
           winW: window.innerWidth,
           shellOverflow: shell.scrollWidth > shell.clientWidth + 1,
@@ -170,6 +201,8 @@ const version = JSON.parse(fs.readFileSync(path.join(__dirname, 'workbench-relea
       });
       assert.equal(check.dlgRight <= check.winW + 1, true, `dialog right overflow in ${preset}@${width}: ${JSON.stringify(check)}`);
       assert.equal(check.shellOverflow, false, `dialog inner overflow in ${preset}@${width}: ${JSON.stringify(check)}`);
+      assert.equal(check.titleInk, 'rgb(53, 26, 15)');
+      assert.equal(check.readingInk, 'rgb(152, 45, 30)');
       assert.equal(check.bf, 0, `backdrop-filter found in ${preset}`);
     }
   }
@@ -191,6 +224,7 @@ const version = JSON.parse(fs.readFileSync(path.join(__dirname, 'workbench-relea
   await stage.waitFor();
   await dialog.locator('.fortune-draw-button').click();
   await dialog.locator('[data-fortune-slip]').waitFor({timeout: 1300});
+  assert.equal(await slip.evaluate(el => el.getAnimations({subtree:true}).length), 0);
   pass('减少动态效果模式直接揭签');
   assert.equal(result.errors.length, 0, result.errors.join('\n'));
   assert.equal(result.external.length, 0, result.external.join('\n'));

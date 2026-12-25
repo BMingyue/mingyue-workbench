@@ -946,9 +946,10 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   await page.getByRole('alertdialog').getByRole('button',{name:'知道了',exact:true}).click();
   await page.locator('.patrol-alert-item').first().waitFor();
   const snow=page.locator('.mingyue-snowfall');
-  await page.waitForFunction(()=>[...document.querySelectorAll('.ambient-snow-landscape,.ambient-ornament-moon,.sidebar-ornament img')]
+  await page.waitForFunction(()=>[...document.querySelectorAll('.sidebar-ornament img')]
    .every(image=>image.complete&&image.naturalWidth>0));
-  assert.equal(await page.locator('.ambient-snow-landscape').evaluate(image=>image.naturalWidth),1376);
+  assert.equal(await page.locator('.ambient-ornament-moon,.ambient-snow-landscape,.ambient-orb').count(),0);
+  assert.equal(await page.locator('.workbench-panorama').count(),1);
   assert.equal(await snow.evaluate(canvas=>canvas.width),3080);
   assert.equal(await snow.evaluate(canvas=>getComputedStyle(canvas).pointerEvents),'none');
   assert.equal(Number(await snow.getAttribute('data-snow-particles')),169);
@@ -1047,6 +1048,26 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   assert.equal(await newLaunchPulse.locator('svg').count(),0);
   await newLaunchPulse.click();
   await page.waitForFunction(()=>document.activeElement?.id==='patrol-new-launch');
+  await page.waitForFunction(()=>document.querySelector('.workbench-panorama')?.dataset.reading==='true');
+  const readingScene=await page.locator('.workbench-panorama').evaluate(async element=>{
+    await Promise.allSettled(element.getAnimations().map(animation=>animation.finished));
+    const style=getComputedStyle(element);
+    return {
+      top:element.getBoundingClientRect().top,
+      position:style.position,
+      opacity:Number(style.opacity),
+      skyBottom:document.querySelector('[data-scenery-cranes]').getBoundingClientRect().bottom,
+    };
+  });
+  assert.equal(readingScene.position,'fixed');
+  assert.equal(readingScene.top,0);
+  assert(readingScene.opacity>0.16 && readingScene.opacity<0.5);
+  assert(readingScene.skyBottom<=0);
+  assert(await page.locator('.landscape-air').evaluate(air=>{
+    const animations=air.getAnimations({subtree:true});
+    return animations.length>0 && animations.every(a=>a.playState==='paused');
+  }));
+  result.checks.push('巡店下滑后保留淡化的固定场景，飞鹤只留在页首天空');
   const launchStageFilters=newLaunchPanel.getByRole('group',{name:'新品上新盯防阶段筛选',exact:true});
   await launchStageFilters.getByRole('button',{name:'立即可开加速器（1）',exact:true}).click();
   assert.deepEqual(await newLaunchPanel.locator('article strong').allTextContents(),['SPU 992']);
@@ -1164,11 +1185,14 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   await chooseGuide('青岚护眼',/^青岚护眼/);
   await chooseGuide('微雪',/^微雪轻拂/);
   await page.locator('.mingyue-snowfall[data-snow-particles="65"]').waitFor();
+  await page.locator('.landscape-air[data-density="light"]').waitFor();
   await chooseGuide('静雪',/^静雪素赏/);
   await page.locator('.mingyue-snowfall[data-snow-particles="18"]').waitFor();
+  assert.equal(await page.locator('.landscape-air').count(), 0);
   assert.equal(await page.evaluate(()=>localStorage.getItem('mingyue.snow.density.v1')),'calm');
   await chooseGuide('漫雪',/^漫雪纷飞/);
   await page.locator('.mingyue-snowfall[data-snow-particles="169"]').waitFor();
+  await page.locator('.landscape-air[data-density="medium"]').waitFor();
   await chooseGuide('朗月清辉',/^朗月清辉/);
   assert.equal(await lamp.getAttribute('data-moonlight'),'true');
   await chooseGuide('暖烛柔光',/^暖烛柔光/);
@@ -1225,14 +1249,29 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   });
   assert.equal(await boat.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
   assert.equal(await branch.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
-  await page.mouse.click(1260,493);
+  // Anchor the sky to the clear area below the ledger at any masthead height.
+  const skyY = Math.round((await page.locator('.patrol-zen-space').boundingBox()).y + 26);
+  assert(skyY < page.viewportSize().height * .58);
+  await page.mouse.click(1260,skyY);
   await cranes.first().waitFor();
-  const craneArt=cranes.first().locator('img.scenery-crane-art[src="/assets/mingyue/scenery-crane.webp"]');
+  const craneArt=cranes.first().locator('svg.scenery-crane-art');
   await craneArt.waitFor();
-  await page.waitForFunction(()=>{
-   const image=document.querySelector('.scenery-crane-art');
-   return image?.complete&&image.naturalWidth===520&&Number(getComputedStyle(image.parentElement).opacity)>.63;
-  });
+  const checkFlight = async () => {
+    await page.waitForFunction(()=>{
+      const bird = document.querySelector('.scenery-crane-art');
+      const lane = document.querySelector('[data-scenery-cranes]').getBoundingClientRect();
+      return bird && bird.getBoundingClientRect().left > lane.left + lane.width * .2 &&
+        bird.getBoundingClientRect().right < lane.right - lane.width * .2;
+    });
+    assert(await craneArt.evaluate(bird=>{
+      const lane=bird.closest('[data-scenery-cranes]').getBoundingClientRect();
+      const title=document.querySelector('.workbench-masthead .header-left').getBoundingClientRect();
+      const store=document.querySelector('.workspace-context-card').getBoundingClientRect();
+      return lane.left>title.right && lane.bottom<store.top && bird.getBoundingClientRect().width<=42 &&
+        bird.querySelectorAll('animate[attributeName="d"]').length===2;
+    }), '远鹤限于标题与亭台之间，不触碰日期和店铺操作栏');
+  };
+  await checkFlight();
   assert.equal(await craneArt.evaluate(image=>getComputedStyle(image).scale),'-1 1');
   assert(await page.evaluate(()=>{
    const branch=document.querySelector('[data-scenery-branch]').getBoundingClientRect();
@@ -1266,8 +1305,8 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   for(const color of ['#fffdf7','#efe0a8','#cbb26e','#fff9e2','#e3c679','rgba(232,208,142,.48)'])assert(colors.includes(color),color);
   assert(!colors.some(color=>['#d97868','#b54a42','#863a40','rgba(233,147,153,.65)'].includes(color)));
   await shot('patrol-zen-all-clear');
-  await page.mouse.click(1310,490);
-  await page.mouse.click(1340,490);
+  await page.mouse.click(1310,skyY);
+  await page.mouse.click(1340,skyY);
   assert.equal(await cranes.count(),2);
   await page.locator('[data-branch-shaken="false"]').waitFor();
   await ripples.first().waitFor({state:'detached'});
@@ -1278,40 +1317,38 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
   const initialCraneCount=await cranes.count();
   await page.locator('.patrol-zen-banner h2').click();
   await page.evaluate(()=>document.getSelection().selectAllChildren(document.querySelector('.patrol-zen-banner h2')));
-  await page.mouse.click(1260,493);
+  await page.mouse.click(1260,skyY);
   assert.equal(await cranes.count(),initialCraneCount);
   result.checks.push('背景点击点亮雪舟并撑行、空白江面起波、梅枝摇落梅雪、天空至多两只孤鹤，前景点击无误触');
 
   await page.evaluate(()=>document.getSelection().removeAllRanges());
   await applyScreenshotPreset('ink-night');
-  await page.mouse.click(1260,493);
-  await page.waitForFunction(()=>{
-   const image=document.querySelector('.scenery-crane-art');
-   return image?.complete&&image.naturalWidth>0&&Number(getComputedStyle(image.parentElement).opacity)>.63;
-  });
-  assert.match(await craneArt.evaluate(image=>getComputedStyle(image).filter),/brightness\(0\.95\) drop-shadow/);
+  await page.mouse.click(1260,skyY);
+  await checkFlight();
+  assert.equal(await craneArt.evaluate(bird=>getComputedStyle(bird).color),'rgb(174, 201, 209)');
   await shot('patrol-crane-ink-night');
   await cranes.first().waitFor({state:'detached'});
   await applyScreenshotPreset('celadon-soft');
-  result.checks.push('深浅主题均加载透明工笔仙鹤，西向正确镜像，案台小楷无框且天空沿用系统指针');
+  result.checks.push('四周留白保护标题与操作，深浅主题远鹤振翅，西向正确镜像');
 
-  await page.mouse.move(1220,485);
-  await page.mouse.move(1440,485,{steps:16});
+  await page.mouse.move(1220,skyY);
+  await page.mouse.move(1440,skyY,{steps:16});
   await page.locator('[data-scenery-crane="pointer"]').waitFor();
-  await page.mouse.move(1220,485,{steps:16});
+  await page.mouse.move(1220,skyY,{steps:16});
   assert.equal(await page.locator('[data-scenery-crane="pointer"]').count(),1);
   const refreshControl=overview.getByRole('button',{name:'刷新预警',exact:true});
   await refreshControl.hover();
   assert.equal(await page.locator('body.scenery-sky-cursor').count(),0);
   assert.doesNotMatch(await refreshControl.evaluate(button=>getComputedStyle(button).cursor),/data:image/);
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await cranes.first().waitFor({state:'detached'});
   await page.clock.fastForward(75_001);
   await page.locator('[data-scenery-crane="ambient"]').waitFor();
   assert((await cranes.count())<=2);
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.locator('[data-scenery-crane="ambient"]').waitFor({state:'detached'});
   await page.clock.fastForward(75_001);
-  await page.mouse.move(1440,485,{steps:16});
+  await page.mouse.move(1440,skyY,{steps:16});
   assert.equal(await page.locator('[data-scenery-crane="ambient"],[data-scenery-crane="pointer"]').count(),0);
   await page.emulateMedia({reducedMotion:'no-preference'});
   result.checks.push('白黄梅瓣与暖金雪晕取色正确，前景恢复原指针，空白滑行唤鹤有冷却，定时自然飞鹤尊重减少动态');
@@ -1562,6 +1599,7 @@ async function checkSanctuary(page, applyPreset, shot, refresh) {
     count:canvas.dataset.snowParticles,display:getComputedStyle(canvas).display}));
    throw Error(`减少动态时绘制状态 ${JSON.stringify(winter)}`,{cause:error});
   }
+  await page.locator('.landscape-air').waitFor({state:'hidden'});
   const staticSnow=await snow.evaluate(canvas=>canvas.toDataURL());
   await page.clock.runFor(200);
   assert.equal(await snow.evaluate(canvas=>canvas.toDataURL()),staticSnow);

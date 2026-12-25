@@ -34,33 +34,136 @@
 }
 
 .fortune-dialog {
-  width: min(790px, calc(100vw - 24px));
-  max-height: min(92dvh, 940px);
-  margin: auto;
+  --ink-deep: #fff0ce;
+  --ink-secondary: #ffe6bf;
+  --ink-muted: #f7d9ad;
+  --moon-gold: #eac384;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--celadon, #7ca59c) 48%, var(--moon-gold, #b48a56));
-  border-radius: 12px;
-  color: var(--ink-deep, #273f3d);
-  background: var(--moon-paper, #f6f0e5);
-  box-shadow: var(--shadow-hover, 0 24px 68px rgba(15, 25, 29, 0.38));
-  overflow: hidden;
+  border: 0;
+  box-shadow: none;
+  background: #271309;
+  color: var(--ink-deep);
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: #be916e transparent;
+  overscroll-behavior: contain;
+  isolation: isolate;
 }
+
+.fortune-dialog[open] {
+  display: flex;
+}
+
 .fortune-dialog::backdrop {
-  background: var(--moon-dialog-shade, rgba(12, 23, 28, 0.62));
+  background: #25120b;
 }
+
+/* These two camera views stay in place even when long readings scroll. */
+.fortune-dialog::before,
+.fortune-dialog::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-position: center;
+  background-size: cover;
+}
+
+.fortune-dialog::before {
+  background-image:
+    linear-gradient(180deg, #100702dc, #17090444 26%, transparent 55%, #140603a8),
+    url("/assets/mingyue/fortune-temple.png");
+}
+
+.fortune-dialog::after {
+  background-image:
+    linear-gradient(180deg, #210b03ad, transparent 33%, transparent 75%, #260c0573),
+    url("/assets/mingyue/fortune-desk.webp");
+  opacity: 0;
+}
+
+.fortune-dialog[data-phase="revealed"]::after {
+  opacity: 1;
+}
+
 .fortune-dialog-shell {
-  max-height: 92dvh;
-  overflow: auto;
-  padding: 18px clamp(14px, 3vw, 28px) 24px;
-  background: var(--moon-paper, #f6f0e5);
-  color: var(--ink-deep, #273f3d);
+  --stage-height: clamp(300px, 60dvh, 680px);
+  width: min(100%, 1000px);
+  margin: auto;
+  padding: 28px clamp(18px, 4vw, 48px);
 }
+
+.fortune-dialog
+  :is(.fortune-header, .fortune-calendar-strip, .fortune-draw-area p, .fortune-again-note) {
+  text-shadow:
+    0 1px 5px #1a0904,
+    0 2px 14px #260e05;
+}
+
+.fortune-dialog .fortune-header {
+  border: none;
+  padding-bottom: 5px;
+}
+
+.fortune-dialog .fortune-close {
+  background: transparent;
+  border: 0;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  font-size: 32px;
+  text-shadow: 0 1px 8px #130702;
+  color: #fff1cd;
+}
+
+.fortune-dialog .fortune-close:hover {
+  color: #ffd18a;
+  background: #32160866;
+}
+
+.fortune-dialog .fortune-secret-box {
+  --ink-deep: #3b2416;
+  --ink-secondary: #512918;
+  --moon-input-bg: #fff4d8;
+  background: #fae7c8 url("/assets/mingyue/fortune-paper.webp") center / cover;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fortune-dialog[data-phase="rising"]::before {
+    animation: fortuneLens 1050ms ease-in-out both;
+  }
+
+  @keyframes fortuneLens {
+    to {
+      transform: scale(1.36);
+    }
+  }
+
+  .fortune-dialog[data-phase="rising"]::after {
+    animation: approachFortuneDesk 330ms calc(var(--rise-duration) - 330ms) both;
+  }
+
+  @keyframes approachFortuneDesk {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}
+
 .fortune-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--moon-hairline, rgba(124, 165, 156, 0.35));
 }
 .fortune-header h2 {
   margin: 0;
@@ -115,19 +218,6 @@
 }
 .fortune-close {
   margin-left: auto;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--moon-hairline, #d3d8d1);
-  border-radius: 50%;
-  background: transparent;
-  color: var(--ink-secondary, #526b69);
-  font-size: 22px;
-  line-height: 1;
-  cursor: pointer;
-}
-.fortune-close:hover {
-  background: var(--celadon-soft, rgba(124, 165, 156, 0.16));
-  color: var(--ink-deep, #273f3d);
 }
 
 .fortune-calendar-strip {
@@ -136,7 +226,7 @@
   gap: 6px 14px;
   padding: 10px 0 4px;
   color: var(--ink-secondary, #526b69);
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.02em;
 }
 .fortune-calendar-strip span::before {
@@ -148,17 +238,15 @@
 
 .fortune-stage {
   position: relative;
-  height: clamp(320px, 47dvh, 434px);
+  height: var(--stage-height, 434px);
   margin: 12px 0 8px;
   overflow: hidden;
-  border-radius: 7px;
-  background: #301d13;
+  background: transparent;
   isolation: isolate;
   touch-action: pan-y;
   user-select: none;
 }
 .fortune-scene,
-.fortune-scene::before,
 .fortune-scene canvas,
 .fortune-scene img {
   position: absolute;
@@ -166,12 +254,6 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
-}
-.fortune-scene::before {
-  content: "";
-  background: url("/assets/mingyue/fortune-temple.png") center 75% / cover no-repeat;
-  transform-origin: center top;
-  transform: scale(calc(1 + var(--zoom, 0) * 0.63));
 }
 .fortune-scene img {
   left: 50%;
@@ -233,8 +315,8 @@
   }
 }
 @media (max-width: 520px) {
-  .fortune-stage {
-    height: clamp(260px, min(92vw, 48dvh), 350px);
+  .fortune-dialog-shell {
+    --stage-height: clamp(260px, min(115vw, 48dvh), 465px);
   }
   .fortune-inscription {
     left: 78%;
@@ -271,222 +353,6 @@
   font-size: 12px;
 }
 
-.fortune-slip {
-  position: relative;
-  margin-top: 12px;
-  padding: 26px clamp(14px, 3vw, 26px) 18px;
-  border: 1px solid color-mix(in srgb, var(--moon-gold, #b58a4b) 48%, var(--moon-hairline, #d8ddd5));
-  border-radius: 8px;
-  background:
-    radial-gradient(circle at 18% 14%, rgba(255, 255, 255, 0.52), transparent 24%),
-    radial-gradient(circle at 82% 78%, rgba(177, 143, 88, 0.09), transparent 31%),
-    repeating-linear-gradient(0deg, rgba(112, 79, 37, 0.025) 0 1px, transparent 1px 4px),
-    var(--moon-porcelain, #f7f1e3);
-  color: var(--ink-deep, #273f3d);
-  font-family: var(--font-display, serif);
-  box-shadow:
-    0 14px 26px rgba(76, 58, 30, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  transform-origin: 50% 0;
-  animation: fortuneUnfold 500ms cubic-bezier(0.2, 0.86, 0.25, 1) both;
-}
-@keyframes fortuneUnfold {
-  from {
-    opacity: 0;
-    transform: perspective(900px) rotateX(-10deg) translateY(16px) scaleY(0.97);
-  }
-  70% {
-    opacity: 1;
-    transform: perspective(900px) rotateX(1deg) translateY(-2px) scaleY(1.005);
-  }
-  to {
-    opacity: 1;
-    transform: perspective(900px) rotateX(0) translateY(0) scaleY(1);
-  }
-}
-.fortune-slip-ribbon {
-  position: absolute;
-  top: 0;
-  left: 18px;
-  padding: 4px 10px;
-  border-radius: 0 0 5px 5px;
-  color: #f8e0b2;
-  background: #a7463a;
-  font-size: 11px;
-  letter-spacing: 0.12em;
-}
-.fortune-slip-heading {
-  display: flex;
-  justify-content: space-between;
-  gap: 14px;
-  align-items: flex-start;
-  margin-top: 8px;
-}
-.fortune-grade {
-  display: inline-block;
-  padding: 3px 9px;
-  border-radius: 3px;
-  color: #fff5db;
-  font: 600 12px var(--font-sans, sans-serif);
-  letter-spacing: 0.08em;
-}
-.fortune-slip h2 {
-  margin: 6px 0 4px;
-  color: var(--ink-deep, #273f3d);
-  font-size: clamp(24px, 4.8vw, 32px);
-  letter-spacing: 0.16em;
-}
-.fortune-slip-heading p {
-  margin: 0;
-  color: var(--ink-secondary, #5a6d68);
-  font-size: 13px;
-}
-.fortune-slip-seal {
-  display: grid;
-  place-items: center;
-  flex: 0 0 54px;
-  width: 54px;
-  height: 54px;
-  border: 2px solid #c25545;
-  border-radius: 7px;
-  color: #c25545;
-  font-size: 12px;
-  font-weight: 700;
-  writing-mode: vertical-rl;
-  transform: rotate(8deg);
-  animation: fortuneSealDrop 360ms cubic-bezier(0.22, 1.35, 0.36, 1) 120ms both;
-}
-@keyframes fortuneSealDrop {
-  0% {
-    opacity: 0;
-    transform: scale(1.6) rotate(18deg);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) rotate(8deg);
-  }
-}
-.fortune-sutra {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 11px 0 9px;
-  color: var(--celadon-deep, #476b64);
-  border-bottom: 1px solid var(--moon-hairline, rgba(124, 165, 156, 0.35));
-  font-size: 12px;
-}
-.fortune-poem {
-  margin: 14px auto;
-  padding: 10px 12px;
-  text-align: center;
-  color: var(--ink-deep, #2f4340);
-  border-left: 2px solid var(--moon-gold, #b88b4c);
-  border-right: 2px solid var(--moon-gold, #b88b4c);
-}
-.fortune-poem p {
-  margin: 5px 0;
-  letter-spacing: 0.2em;
-  font-size: 15px;
-  color: inherit;
-}
-.fortune-reading-grid,
-.fortune-yi-ji {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-.fortune-reading-grid section,
-.fortune-yi-ji section {
-  padding: 10px 12px;
-  border: 1px solid var(--moon-hairline, rgba(124, 165, 156, 0.3));
-  border-radius: 6px;
-  background: var(--moon-porcelain-soft, rgba(229, 239, 230, 0.24));
-}
-.fortune-slip h3 {
-  margin: 0 0 6px;
-  color: var(--moon-gold, #b4844b);
-  font-size: 14px;
-  letter-spacing: 0.12em;
-}
-.fortune-slip section p {
-  margin: 5px 0;
-  color: var(--ink-deep, #3c4d49);
-  font: 13px/1.75 var(--font-sans, sans-serif);
-}
-.fortune-allusion {
-  color: var(--ink-secondary, #6e7771) !important;
-  font-size: 12px !important;
-}
-.fortune-yi-ji {
-  margin-top: 12px;
-}
-.fortune-yi-ji div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px 12px;
-  font: 13px/1.6 var(--font-sans, sans-serif);
-}
-.fortune-yi-ji section:first-child span {
-  color: var(--jade-green, #4b826f);
-}
-.fortune-yi-ji section:last-child span {
-  color: var(--cinnabar, #b65b50);
-}
-.fortune-dimensions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 18px;
-  margin-top: 14px;
-  padding: 12px 0;
-  border-block: 1px dashed var(--moon-hairline, rgba(124, 165, 156, 0.4));
-}
-.fortune-dimension-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--ink-deep, #2c3f3d);
-  font: 600 13px var(--font-sans, sans-serif);
-}
-.fortune-dimensions small {
-  color: var(--ink-secondary, #65746f);
-  font-size: 11px;
-  font-family: var(--font-sans, sans-serif);
-}
-.fortune-stars {
-  white-space: nowrap;
-  letter-spacing: 1px;
-  font-size: 13px;
-}
-.fortune-stars i {
-  color: var(--moon-hairline, #bfc8c2);
-  font-style: normal;
-}
-.fortune-stars i.on {
-  color: var(--moon-gold, #c69648);
-}
-.fortune-lucky {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 13px;
-  align-items: center;
-  margin-top: 12px;
-  color: var(--ink-secondary, #4e625c);
-  font: 12px var(--font-sans, sans-serif);
-}
-.fortune-lucky > div {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-deep);
-}
-.fortune-color-chip {
-  width: 15px;
-  height: 15px;
-  border: 2px solid var(--moon-paper, #fff);
-  border-radius: 50%;
-  box-shadow: 0 0 0 1px var(--moon-hairline, rgba(87, 83, 61, 0.3));
-}
 .fortune-again-note {
   padding: 12px 0 0;
   text-align: center;
@@ -562,22 +428,17 @@
     max-width: 100%;
     white-space: normal;
   }
-  .fortune-reading-grid,
-  .fortune-yi-ji,
-  .fortune-dimensions {
-    grid-template-columns: 1fr;
-  }
   .fortune-dialog-shell {
     padding-inline: 12px;
+  }
+  .fortune-header p {
+    text-wrap: balance;
   }
   .fortune-header h2 {
     letter-spacing: 0.07em;
   }
   .fortune-calendar-strip {
     gap: 5px 9px;
-  }
-  .fortune-slip {
-    padding-inline: 13px;
   }
   .fortune-secret-box label {
     grid-template-columns: 1fr;
@@ -588,11 +449,6 @@
 @media (prefers-reduced-motion: reduce) {
   .fortune-inscription {
     animation: none;
-  }
-  .fortune-slip,
-  .fortune-slip-seal {
-    animation-duration: 100ms;
-    animation-iteration-count: 1;
   }
   .fortune-entry-button:hover,
   .fortune-draw-button:hover:not(:disabled) {

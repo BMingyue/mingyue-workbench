@@ -1,4 +1,4 @@
-/* The landscape stays in the heading. Tables and figures use the theme's paper colours. */
+/* Tables and figures use the theme paper colours. */
 .shell {
   --frame-edge: 36px;
   --frame-line: color-mix(in srgb, var(--celadon) 20%, var(--moon-porcelain));
@@ -105,32 +105,7 @@
   color: var(--ink-secondary);
   letter-spacing: .06em;
 }
-.masthead-landscape {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  z-index: -1;
-  opacity: var(--mingyue-ornament-opacity);
-}
-.masthead-landscape::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: url('/assets/mingyue/bg-snow-landscape.webp') center 69% / 100% 380% no-repeat;
-  filter: var(--snow-landscape-filter);
-  mask-image: linear-gradient(90deg, transparent 12%, #000 65%, #000 78%, transparent 96%);
-}
-.masthead-landscape::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    url('/assets/mingyue/scenery-crane.webp') 57% 25% / 69px auto no-repeat,
-    url('/assets/mingyue/scenery-crane.webp') 51% 48% / 42px auto no-repeat;
-  opacity: .9;
-}
 .shell main.is-studio-page > .workbench-masthead { min-height: 52px; padding-block: 8px; }
-.shell main.is-studio-page .masthead-landscape { display: none; }
 .shell main.is-studio-page .header-left h1 { font-size: 21px; }
 
 .shell main .workspace-context-card {
@@ -403,7 +378,6 @@
   .shell .sidebar .section-navigation button.active { background: var(--night-sky-end) !important; }
   .shell .sidebar .tool-navigation button.active { background: var(--celadon-soft) !important; }
   .shell main > .workbench-masthead { min-height: 78px; padding-block: 12px; }
-  .masthead-landscape::after { display: none; }
   .shell .masthead-date { font-size: 11px; gap: 4px; }
   .shell main .workspace-context-card { padding: 8px 0 12px; }
   .shell .workspace-store-title { gap: 6px; }

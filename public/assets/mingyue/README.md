@@ -19,3 +19,13 @@
 - `--mingyue-bg-opacity: 0.18;`
 - `--font-display: '你的古风标题字体', 'LXGW WenKai', 'KaiTi', 'FangSong', serif;`
 - `--font-sans: '你的正文字体', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;`
+
+
+## 冬景与明月灵签
+
+- 巡店使用 winter-lake，维护使用 winter-court。每个场景都配有四张不同光线的写实生成全景图。青岚护眼对应 -jade.webp，古卷护眼对应 -dawn.webp，素月清辉对应无后缀的 .webp，松烟夜月对应 -night.webp。
+- 单品追踪、采集使用 winter-station，数据分析与复盘使用 winter-observatory，上新使用 winter-atelier。这三组在浅色主题使用按主题调色的日景，在夜间主题切换到独立的 -night.webp。
+- 全景由 app/winter-scenes.css 按当前主题与板块加载，固定在视口内，下滑阅读时减淡，回顶恢复。旧雪屋图 winter-forest.jpg（[Unsplash 摄影](https://images.unsplash.com/photo-1517299321609-52687d1bc55a?w=1920&q=83&fm=jpg)，[使用许可](https://unsplash.com/license)）和独立的月亮不再叠加到工作台。
+- app/landscape-atmosphere.tsx 以图宽 1024 单位、距底边的高度定位灯火、倒影和两层薄雾。更换照片时需按对应主题重新校准。微雪降低氛围动效强度，静雪或系统减少动态效果时关闭这三种动效。阅读和打开对话框时暂停。
+- 页首远鹤只在标题与建筑之间的天空飞行，随标题滚出。空间不足时不放飞。
+- fortune-temple.png 和 fortune-still.png 用于寺庙签筒与静帧降级，fortune-desk.webp 和 fortune-paper.webp 是生成的木案与纸张材质，出签、解签均使用工作台本地签库。

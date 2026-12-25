@@ -1,0 +1,709 @@
+/* Each preset has a single continuous horizon across the rail and the workspace.
+   The lake and garden share lighting but have distinct architecture. */
+:root {
+  --winter-height: max(8.6vw, clamp(126px, 11.2vw, 178px));
+  --winter-lake: url("/assets/mingyue/winter-lake-jade.webp");
+  --winter-court: url("/assets/mingyue/winter-court-jade.webp");
+  --winter-atelier: url("/assets/mingyue/winter-atelier.webp");
+  --winter-station: url("/assets/mingyue/winter-station.webp");
+  --winter-observatory: url("/assets/mingyue/winter-observatory.webp");
+  --water-depth: 0.176;
+  --scene-light: #e9f1ea;
+  --scene-strength: 0.91;
+  --reading-strength: 0.32;
+  --reading-wash: 0.82;
+  --secondary-light: #cae7de;
+}
+
+:root[data-mingyue-preset="parchment-warm"] {
+  --winter-lake: url("/assets/mingyue/winter-lake-dawn.webp");
+  --winter-court: url("/assets/mingyue/winter-court-dawn.webp");
+  --scene-light: #f1e5cd;
+  --secondary-light: #f3d7ad;
+  --water-depth: 0.18;
+  --reading-wash: 0.76;
+}
+
+:root[data-mingyue-preset="moon-ivory"] {
+  --winter-lake: url("/assets/mingyue/winter-lake.webp");
+  --winter-court: url("/assets/mingyue/winter-court.webp");
+  --scene-light: #f1f5f7;
+  --secondary-light: #edf4ff;
+  --water-depth: 0.133;
+  --reading-wash: 0.52;
+  --scene-strength: 1;
+}
+
+:root[data-mingyue-preset="ink-night"] {
+  --winter-lake: url("/assets/mingyue/winter-lake-night.webp");
+  --winter-court: url("/assets/mingyue/winter-court-night.webp");
+  --scene-light: #10212b;
+  --winter-atelier: url("/assets/mingyue/winter-atelier-night.webp");
+  --winter-station: url("/assets/mingyue/winter-station-night.webp");
+  --winter-observatory: url("/assets/mingyue/winter-observatory-night.webp");
+  --secondary-light: transparent;
+  --reading-wash: 0.34;
+  --reading-strength: 0.49;
+  --water-depth: 0.229;
+  --scene-strength: 1;
+}
+
+.ambient-backdrop[data-scene="lake"] {
+  --winter-view: var(--winter-lake);
+}
+.ambient-backdrop[data-scene="court"] {
+  --winter-view: var(--winter-court);
+}
+:root[data-mingyue-preset="ink-night"] .ambient-backdrop[data-scene="court"] {
+  --water-depth: 0.201;
+}
+
+.ambient-backdrop[data-scene="atelier"] {
+  --winter-view: var(--winter-atelier);
+  --secondary-depth: 0.085;
+}
+.ambient-backdrop[data-scene="station"] {
+  --winter-view: var(--winter-station);
+}
+.ambient-backdrop[data-scene="observatory"] {
+  --winter-view: var(--winter-observatory);
+}
+
+/* Anchor the shore to the controls, rather than centring a fixed-size image
+   inside a wider mask. The reflection below it dissolves into the page colour. */
+.workbench-panorama {
+  --photo-width: max(100cqw, 1040px);
+  --photo-anchor: 100%;
+  --shore: var(--winter-height);
+  --reflection: calc(var(--photo-width) * var(--water-depth));
+  position: fixed;
+  inset: 0 0 auto;
+  height: calc(var(--shore) + var(--reflection));
+  background: var(--winter-view) var(--photo-anchor) bottom / var(--photo-width) auto no-repeat;
+  --visible-strength: var(--scene-strength);
+  opacity: calc(var(--visible-strength) * var(--mingyue-ornament-opacity));
+  transition: opacity 360ms ease-out;
+  mask-image: linear-gradient(
+    to bottom,
+    black,
+    #000e calc(var(--shore) - 38px),
+    #0006 var(--shore),
+    #0004 calc(var(--shore) + 58px),
+    transparent 100%
+  );
+}
+
+.workbench-panorama[data-reading="true"] {
+  --visible-strength: var(--reading-strength);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-panorama { transition: none; }
+}
+
+.workbench-panorama::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 58% 105% at 18% 26%,
+    rgb(from var(--scene-light) r g b / var(--reading-wash)) 14%,
+    transparent 100%
+  );
+}
+
+/* The air layer and the photograph have the same width and crop origin. */
+.landscape-air {
+  pointer-events: none;
+  position: absolute;
+  bottom: 0;
+  left: var(--photo-anchor);
+  width: var(--photo-width);
+  height: auto;
+  max-width: none;
+  transform: translateX(calc(-1 * var(--photo-anchor)));
+  color: #ecfffa;
+  --mist-opacity: .35;
+  --glint: #fffbde;
+  --lamp-intensity: .6;
+}
+
+.landscape-air[data-density="light"] { opacity: .68; }
+.landscape-air [data-light] { display: none; }
+
+:root:is(:not([data-mingyue-preset]), [data-mingyue-preset="celadon-soft"]) .landscape-air [data-light="jade"],
+:root[data-mingyue-preset="parchment-warm"] .landscape-air [data-light="dawn"],
+:root[data-mingyue-preset="moon-ivory"] .landscape-air [data-light="snow"],
+:root[data-mingyue-preset="ink-night"] .landscape-air [data-light="night"],
+:root:not([data-mingyue-preset="ink-night"]) .landscape-air [data-light="day"] {
+  display: inline;
+}
+
+:root[data-mingyue-preset="ink-night"] .landscape-air {
+  color: #b7e1e7;
+  --mist-opacity: .15;
+  --glint: #ffd08a;
+  --lamp-intensity: .95;
+}
+
+:root[data-mingyue-preset="parchment-warm"] .landscape-air {
+  color: #ffefd3;
+  --glint: #fff7c6;
+}
+
+.shore-mist {
+  animation: mistAlongWater 34s ease-in-out infinite alternate;
+}
+.shore-mist-far {
+  animation-duration: 47s;
+  animation-delay: -18s;
+  animation-direction: alternate-reverse;
+}
+
+.eave-light {
+  animation: lampFlame 6s ease-in-out infinite;
+}
+
+.water-glint {
+  color: var(--glint);
+  stroke-width: .95;
+  animation: waterLight 2.9s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.water-glint-return {
+  animation-direction: reverse;
+  animation-duration: 3.7s;
+  stroke-width: .7;
+}
+
+@keyframes mistAlongWater {
+  from { transform: translate(-82px, 3px); opacity: calc(.4 * var(--mist-opacity)); }
+  52% { opacity: var(--mist-opacity); }
+  to { transform: translate(74px, -3px); opacity: calc(.64 * var(--mist-opacity)); }
+}
+
+@keyframes lampFlame {
+  0%, 100% { opacity: calc(.45 * var(--lamp-intensity)); }
+  18% { opacity: calc(.78 * var(--lamp-intensity)); }
+  28% { opacity: calc(.59 * var(--lamp-intensity)); }
+  57% { opacity: var(--lamp-intensity); }
+  82% { opacity: calc(.38 * var(--lamp-intensity)); }
+}
+
+@keyframes waterLight {
+  0%, 100% { transform: translate(-1.5px, 0) scaleX(.6); opacity: .08; }
+  30% { transform: translate(.6px, -.9px) scaleX(1.1); opacity: .86; }
+  57% { transform: translate(1.5px, .2px) scaleX(.78); opacity: .28; }
+  80% { transform: translate(-.2px, .8px) scaleX(1.25); opacity: .68; }
+}
+
+.workbench-panorama[data-reading="true"] .landscape-air,
+body:has(dialog[open]) .landscape-air {
+  opacity: .32;
+}
+
+.workbench-panorama[data-reading="true"] .landscape-air *,
+body:has(dialog[open]) .landscape-air * {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landscape-air { display: none; }
+}
+
+/* Smaller workspaces use their own local scenery, tinted by the active preset. */
+.ambient-backdrop:is([data-scene="atelier"], [data-scene="station"], [data-scene="observatory"]) .workbench-panorama {
+  --water-depth: var(--secondary-depth, 0.127);
+  background-color: var(--secondary-light);
+  background-blend-mode: multiply;
+}
+
+:root[data-mingyue-preset="ink-night"] .ambient-backdrop[data-scene="observatory"] {
+  --secondary-depth: 0.19;
+}
+
+.ambient-backdrop[data-tool="analysis"] .workbench-panorama {
+  --shore: 98px;
+}
+
+.shell[data-section] main > .workbench-masthead {
+  min-height: var(--winter-height);
+  background: transparent !important;
+  border: 0;
+  box-shadow: none;
+}
+
+.shell[data-section] main.is-studio-page:has(.studio-iframe) > .workbench-masthead {
+  min-height: 58px;
+}
+
+.shell[data-section] .sidebar {
+  background: transparent !important;
+  border: 0;
+  box-shadow: none !important;
+}
+
+@media (max-width: 850px) {
+  .workbench-panorama {
+    --photo-width: max(100cqw, 740px);
+    --shore: 128px;
+    top: 116px;
+    --photo-anchor: 87%;
+    mask-image: linear-gradient(transparent 38px, #0009 70px, #0009 86px, #0003 146px, transparent);
+  }
+  .workbench-panorama::after {
+    background: linear-gradient(90deg, var(--scene-light), transparent 98%);
+  }
+  .ambient-backdrop[data-tool="analysis"] .workbench-panorama {
+    --shore: 128px;
+  }
+}
+
+.shell[data-section]
+  .sidebar
+  :is(
+    .rail-search,
+    .sidebottom-clock,
+    .sidebottom-studio,
+    .sidebottom-studio-toggle,
+    .sidebottom,
+    .nav-glide-pill,
+    .tool-glide-pill,
+    .rail-search kbd
+  ),
+.shell[data-section] .sidebar-toggle-btn,
+.shell[data-section] .fortune-entry-button {
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.shell[data-section] .sidebar .rail-search {
+  border-bottom: 1px solid var(--moon-hairline) !important;
+  margin-bottom: 18px;
+}
+
+.shell[data-section]
+  .sidebar
+  :is(.rail-search, .sidebottom-studio-toggle, .sidebottom-studio):hover,
+.shell[data-section] .sidebar-toggle-btn:hover,
+.shell[data-section] .fortune-entry-button:hover {
+  color: var(--cinnabar) !important;
+}
+
+.shell[data-section] .sidebar .nav-glide-pill::after {
+  content: none;
+}
+
+.shell[data-section] .sidebar :is(.nav-glide-pill, .tool-glide-pill) {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--celadon) 15%, transparent),
+    transparent 96%
+  ) !important;
+}
+
+.shell[data-section] .sidebar :is(.nav-glide-pill, .tool-glide-pill)::before {
+  content: "";
+  position: absolute;
+  inset: 19% auto 19% 0;
+  width: 3px;
+  background: var(--cinnabar);
+  border-radius: 50%;
+}
+
+.shell[data-section] .sidebar .tool-glide-pill::before {
+  background: var(--celadon);
+}
+
+.shell[data-section] .sidebar .section-navigation button.active,
+.shell[data-section] .sidebar .section-navigation button.active svg {
+  background: transparent !important;
+  color: var(--cinnabar) !important;
+}
+
+.shell[data-section] .workspace-context-card::before {
+  content: none;
+}
+
+.shell[data-section] .workspace-context-card::after {
+  background: linear-gradient(90deg, var(--moon-gold), var(--moon-hairline), transparent);
+}
+
+/* Leave borders on editable controls and action confirmations. */
+.shell
+  .view-stage
+  :is(
+    .studio-toolbar,
+    .studio-subtabs,
+    .studio-live-pill,
+    .studio-offline-card,
+    .tt-status-fold > summary,
+    .tt-periods,
+    .status-notice-card:not(.is-warn),
+    .workbench-mode-switch,
+    .tablewrap
+  ) {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.shell .view-stage :is(.studio-toolbar, .tt-notice, .tt-compare-bar, .status-notice-card) {
+  padding-inline: 0;
+}
+
+.shell
+  .view-stage
+  :is(
+    .studio-subtabs button.active,
+    .tt-periods .selected,
+    .workbench-mode-switch button[aria-pressed="true"]
+  ) {
+  background: transparent !important;
+  color: var(--celadon-deep) !important;
+  border-radius: 0;
+  box-shadow: inset 0 -2px var(--celadon) !important;
+}
+
+.shell .view-stage .studio-offline-card {
+  margin: clamp(25px, 8vh, 120px) auto 0;
+}
+
+.shell .view-stage .studio-offline-card h2 {
+  border: 0;
+  font: 700 clamp(22px, 2vw, 30px)/1.4 var(--font-display);
+}
+
+.shell .view-stage .studio-offline-card h2::before {
+  content: none;
+}
+
+.shell .view-stage .tablewrap {
+  border-block: 1px solid var(--moon-hairline) !important;
+}
+
+.shell .view-stage .status-notice-card:not(.is-warn) {
+  border-bottom: 1px solid var(--moon-hairline) !important;
+  transform: none;
+}
+
+@media (max-width: 850px) {
+  .shell[data-section] .sidebar .rail-search {
+    margin: 0;
+    border: none !important;
+  }
+  .shell[data-section] main > .workbench-masthead {
+    min-height: 118px;
+  }
+
+  .shell[data-section] .sidebar :is(.section-navigation, .tool-navigation) button.active {
+    box-shadow: inset 0 -2px currentColor !important;
+    border-radius: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .workbench-panorama {
+    animation: winterArrive 550ms ease-out;
+  }
+  @keyframes winterArrive {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: calc(var(--visible-strength) * var(--mingyue-ornament-opacity));
+    }
+  }
+}
+
+/* Let active filters read as marked text, with the hit area unchanged. */
+.shell
+  .view-stage
+  :is(
+    .shop-quiet-tag,
+    .product-filter-sheet,
+    .price-quick-cards button,
+    .site-join-chip,
+    .tt-compare-control.tt-compare-secondary
+  ) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.shell .view-stage .product-filter-sheet {
+  border-block: 1px solid var(--moon-hairline);
+  padding-inline: 0;
+}
+
+.shell .view-stage .price-quick-cards button {
+  border-inline-start: 2px solid var(--accent);
+}
+
+.shell .view-stage :is(.site-join-chip, .shop-quiet-tag):hover,
+.shell .view-stage .price-quick-cards button:hover {
+  background: color-mix(in srgb, var(--celadon) 11%, transparent);
+}
+
+.shell .view-stage .site-join-chip[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--celadon) 12%, transparent);
+  color: var(--celadon-deep);
+  font-weight: 700;
+  outline: none;
+  text-decoration: none;
+  box-shadow: inset 0 -2px var(--celadon);
+}
+
+.shell .view-stage .site-join-chip:focus-visible {
+  outline: 2px solid var(--celadon-deep);
+  outline-offset: 2px;
+}
+
+.shell .view-stage .analysis-index {
+  background: var(--moon-paper);
+  border: 0;
+  padding: 2px 0;
+}
+
+.shell .view-stage .analysis-index button {
+  padding-left: 0;
+  margin-right: 14px;
+}
+
+/* Full-viewport scenery behind short dialogs, independent of their scroll areas. */
+dialog:is(
+    .rabbit-guide-dialog,
+    .directory-dialog,
+    .shop-switcher-dialog,
+    .patrol-settings-dialog,
+    .tracking-history-dialog,
+    .tracking-detail-dialog,
+    .batch-selection-dialog,
+    .price-adjustment-dialog
+  )[open] {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+dialog.tracking-detail-dialog[open],
+dialog:is(
+    .rabbit-guide-dialog,
+    .directory-dialog,
+    .shop-switcher-dialog,
+    .patrol-settings-dialog,
+    .tracking-history-dialog,
+    .tracking-detail-dialog,
+    .batch-selection-dialog,
+    .price-adjustment-dialog
+  )[open]::backdrop {
+  --backdrop-art: var(--winter-court);
+  background:
+    linear-gradient(
+      0deg,
+      var(--moon-paper) 0%,
+      color-mix(in srgb, var(--moon-paper) 92%, transparent) 48%,
+      transparent 100%
+    ),
+    linear-gradient(
+      90deg,
+      var(--moon-paper) 0%,
+      color-mix(in srgb, var(--moon-paper) 92%, transparent) 68%,
+      color-mix(in srgb, var(--moon-paper) 28%, transparent)
+    ),
+    var(--backdrop-art) right 44% / cover no-repeat,
+    var(--moon-paper);
+  background-attachment: fixed;
+}
+
+dialog.rabbit-guide-dialog[open]::backdrop {
+  --backdrop-art: var(--winter-lake);
+}
+
+dialog.tracking-detail-dialog[open],
+dialog.tracking-detail-dialog[open]::backdrop {
+  --backdrop-art: var(--winter-station);
+}
+
+dialog.tracking-history-dialog[open]::backdrop {
+  --backdrop-art: var(--winter-observatory);
+}
+
+dialog:is(.price-adjustment-dialog, .batch-selection-dialog)[open]::backdrop {
+  --backdrop-art: var(--winter-atelier);
+}
+
+dialog.rabbit-guide-dialog .guide-scopes button,
+dialog .rabbit-dialog-close {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+}
+
+dialog.rabbit-guide-dialog .guide-scopes button[aria-pressed="true"] {
+  color: var(--celadon-deep);
+  font-weight: 700;
+  box-shadow: inset 0 -2px currentColor;
+}
+
+dialog.rabbit-guide-dialog [cmdk-input] {
+  border: 0;
+  border-bottom: 1px solid var(--celadon);
+  border-radius: 0;
+  background: transparent;
+  padding-inline: 0;
+}
+
+dialog.rabbit-guide-dialog [cmdk-input]:focus {
+  outline: 0;
+  box-shadow: 0 1px var(--celadon);
+}
+
+dialog.rabbit-guide-dialog [cmdk-item][data-selected="true"] {
+  border-radius: 0;
+  background: linear-gradient(90deg, var(--celadon-soft), transparent);
+}
+
+dialog.shop-switcher-dialog .shop-switcher-sheet {
+  gap: 22px;
+  padding: clamp(10px, 3vw, 32px);
+}
+dialog.shop-switcher-dialog .shop-switcher-heading h2 {
+  font: 700 24px/1.4 var(--font-display);
+}
+dialog.shop-switcher-dialog .shop-switcher-sheet h3 {
+  font: 700 16px/1.5 var(--font-display);
+}
+
+dialog.shop-switcher-dialog .shop-switcher-item[aria-current="true"] {
+  background: linear-gradient(90deg, var(--celadon-soft), transparent);
+  box-shadow: inset 2px 0 var(--celadon);
+}
+
+.patrol-settings-dialog .win-notify-bar,
+.patrol-settings-dialog .patrol-source-details > div {
+  border: 0;
+  border-top: 1px solid var(--moon-hairline);
+  border-radius: 0;
+  padding-inline: 0;
+  background: transparent;
+}
+
+@media (max-width: 600px) {
+  .shell[data-section] .masthead-date {
+    flex-wrap: wrap;
+  }
+  .shell[data-section] .masthead-date .fortune-entry-button {
+    margin: 0;
+    padding-inline-start: 0;
+  }
+  .shell[data-section] .sidebar .tool-navigation button.active {
+    background: transparent !important;
+  }
+}
+
+body:not(:has(.patrol-zen-space)) .scenery-boat-course {
+  opacity: 0.065;
+}
+
+.shell .view-stage :is(.category-modes, .category-pill:not([data-state])) {
+  background: transparent;
+  border-color: transparent;
+}
+
+.shell .view-stage .category-modes button[aria-pressed="true"] {
+  background: transparent;
+  color: var(--celadon-deep);
+  font-weight: 700;
+  box-shadow: inset 0 -2px currentColor;
+  border-radius: 0;
+}
+
+.shell .view-stage [data-mode="exclude"] .category-modes button[aria-pressed="true"] {
+  color: var(--cinnabar);
+}
+
+/* A fully opaque first frame prevents old rows from showing through the new text. */
+dialog:is(
+    .rabbit-guide-dialog,
+    .patrol-settings-dialog,
+    .batch-selection-dialog,
+    .shop-switcher-dialog
+  )[open]::backdrop {
+  animation: none;
+}
+
+@media (max-width: 960px) {
+  dialog.tracking-detail-dialog[open],
+  dialog:is(
+      .rabbit-guide-dialog,
+      .directory-dialog,
+      .shop-switcher-dialog,
+      .patrol-settings-dialog,
+      .tracking-history-dialog,
+      .tracking-detail-dialog,
+      .batch-selection-dialog,
+      .price-adjustment-dialog
+    )[open]::backdrop {
+    background-image:
+      linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--moon-paper) 48%, transparent),
+        color-mix(in srgb, var(--moon-paper) 91%, transparent) 27%,
+        var(--moon-paper) 64%
+      ),
+      var(--backdrop-art);
+    background-size: cover, cover;
+    background-position: center, right 44%;
+    background-repeat: no-repeat;
+  }
+}
+
+/* Keep the first product row in view, including with advanced filters open. */
+@media (min-width: 851px) {
+  [data-tool="product-status"] {
+    --winter-height: max(98px, 8.6vw);
+  }
+  .shell[data-tool="product-status"] main > .workbench-masthead {
+    padding-block: 12px;
+  }
+  .shell[data-tool="product-status"] main .workspace-context-card {
+    padding-block: 6px 9px;
+    margin-bottom: 6px;
+  }
+  .shell[data-tool="product-status"] .product-page > .panel.product-status-head {
+    padding-block: 6px !important;
+  }
+  .shell .product-page .product-filter-switch {
+    padding-block: 2px;
+  }
+  .shell .product-page #product-advanced-filters > .filterbar {
+    margin-block: 6px;
+  }
+  .shell .product-page .product-range-pair {
+    padding-block: 6px;
+  }
+  .shell[data-tool="analysis"] main > .workbench-masthead {
+    min-height: 98px;
+    padding-block: 12px;
+  }
+}
+
+.shell .view-stage .tt-notice:not([role="alert"]) {
+  background: var(--moon-paper) !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+
+.shell .view-stage .tt-compare-bar {
+  background: transparent !important;
+  border-radius: 0 !important;
+  border-width: 1px 0 0 !important;
+}

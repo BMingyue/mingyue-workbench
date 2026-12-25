@@ -107,12 +107,12 @@
   gap: 6px 14px;
   padding: 8px 16px;
   margin: 8px 0 14px;
-  background:
-    url('/assets/mingyue/auspicious-clouds.svg') right center / auto 100% repeat-x,
-    linear-gradient(103deg, #82201e, #ac3227 28%, #a52a23 70%, #831d1c);
-  border-block: 1px solid #bb7351;
-  box-shadow: inset 0 3px #81221d, inset 0 -3px #81221d, inset 0 4px #e4ac765c, inset 0 -4px #e4ac765c;
-  color: #fff8e7;
+  --alert-ink: color-mix(in srgb, var(--cinnabar) 76%, var(--ink-deep));
+  background: linear-gradient(100deg, color-mix(in srgb, var(--cinnabar) 13%, transparent),
+    color-mix(in srgb, var(--cinnabar) 4%, transparent));
+  border-block: 1px solid color-mix(in srgb, var(--cinnabar) 28%, transparent);
+  border-inline-start: 3px solid var(--cinnabar);
+  color: var(--alert-ink);
   font: 550 14px/1.65 var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
@@ -123,7 +123,7 @@
   gap: 8px;
 }
 .ticker-label {
-  color: #ffe3a8;
+  color: var(--cinnabar);
   font: 700 17px/1.4 var(--font-display);
   letter-spacing: .08em;
 }
@@ -140,7 +140,7 @@
 }
 .ticker-window span::after {
   content: '◆';
-  color: #ffda91;
+  color: var(--moon-gold);
   margin-inline-start: 32px;
   font-size: .8em;
 }
@@ -155,13 +155,13 @@
 }
 .ticker-actions .ticker-pause { min-height: 30px; min-width: 28px; justify-content: center; }
 .ticker-actions button:nth-last-child(2):not(.ticker-pause) {
-  border: 1px solid #ffe4adad;
+  border: 1px solid currentColor;
   border-radius: 3px;
   padding: 2px 9px;
-  color: #ffeaba;
+  color: var(--alert-ink);
 }
-.ticker-actions button:hover { text-decoration: underline; color: white; }
-.shell .ticker-actions button:focus-visible { outline-color: #ffe4ad; }
+.ticker-actions button:hover { text-decoration: underline; color: var(--ink-deep); }
+.shell .ticker-actions button:focus-visible { outline-color: var(--alert-ink); }
 .patrol-inline-notice[data-paused=true] .ticker-window { mask: none; }
 .patrol-inline-notice[data-paused=true] .ticker-window span {
   animation: none;
@@ -188,20 +188,20 @@
   margin-bottom: 17px !important;
 }
 .patrol-scroll .deadline-head span { font-size: 12px; }
-.patrol-scroll .deadline-filters {
+.patrol-scroll .order-deadlines .deadline-filters {
   grid-template-columns: repeat(6, minmax(0,1fr));
 }
-.patrol-scroll .deadline-filters button {
+.patrol-scroll .order-deadlines .deadline-filters button {
   border-radius: 0;
   padding: 7px 11px;
   border-color: transparent;
   background: transparent;
   font-size: 13px;
 }
-.patrol-scroll .deadline-filters button:hover { background: var(--moon-sheet-soft); }
-.patrol-scroll .deadline-filters button[aria-pressed='true'] {
+.patrol-scroll .order-deadlines .deadline-filters button:hover { background: var(--moon-sheet-soft); }
+.patrol-scroll .order-deadlines .deadline-filters button[aria-pressed='true'] {
   box-shadow: inset 0 -2px currentColor;
-  border-color: currentColor;
+  border-color: transparent;
 }
 .patrol-scroll .patrol-list:focus-visible { outline: 2px solid var(--celadon); outline-offset: 4px; }
 .patrol-scroll .shop-alert-cards { gap: 14px; }
@@ -213,7 +213,7 @@
 .patrol-scroll .patrol-alert-item { padding-inline: 10px; }
 
 @media (max-width: 1160px) {
-  .patrol-scroll .deadline-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .patrol-scroll .order-deadlines .deadline-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .patrol-scroll .patrol-pulse-label { font-size: 13px; }
   .patrol-scroll .patrol-pulse-card::after { right: 12px; }
 }
@@ -233,7 +233,7 @@
   .patrol-scroll .patrol-pulse-deck:has([aria-controls='patrol-new-launch']) .patrol-pulse-card:nth-child(4)::before { content: none; }
 }
 @media (max-width: 560px) {
-  .patrol-scroll .deadline-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .patrol-scroll .order-deadlines .deadline-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .patrol-scroll .deadline-head span { order: 2; }
   .patrol-scroll .deadline-head { gap: 4px 8px; }
   .patrol-scroll .patrol-pulse-card { padding: 11px 9px; }

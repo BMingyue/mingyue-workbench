@@ -86,6 +86,64 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     return route.fulfill({ json: data });
   });
   const guide = page.getByRole('dialog', { name: '青瓷玉兔向导 · 快捷搜索' });
+  const checkWinterView = async name => {
+    const landscape = page.locator('.ambient-backdrop .workbench-panorama');
+    await landscape.waitFor();
+    const photo = await landscape.evaluate(async element => {
+      const style = getComputedStyle(element);
+      const background = style.backgroundImage;
+      const image = new Image();
+      image.src = background.match(/url\("([^"]+)"\)/)[1];
+      await image.decode();
+      const box = element.getBoundingClientRect();
+      return {
+        path: new URL(image.src).pathname,
+        fullWidth: box.left === 0 && box.width === document.documentElement.clientWidth &&
+          parseFloat(style.backgroundSize) >= box.width - 1,
+        filter: style.filter,
+      };
+    });
+    assert.equal(photo.path, '/assets/mingyue/winter-' + name + '.webp');
+    assert.ok(photo.fullWidth, 'The landscape must span the rail and workspace.');
+    assert.equal(photo.filter, 'none');
+    assert.equal(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).borderRightWidth), '0px');
+  };
+  const checkPalettes = async place => {
+    const original = await page.evaluate(() => document.documentElement.dataset.mingyuePreset);
+    const viewport = page.viewportSize();
+    try {
+      await page.setViewportSize({width: 2048, height: 991});
+      for (const [preset, suffix] of Object.entries({
+        'celadon-soft': '-jade', 'parchment-warm': '-dawn', 'moon-ivory': '', 'ink-night': '-night',
+      })) {
+        await page.evaluate(value => { document.documentElement.dataset.mingyuePreset = value; }, preset);
+        await checkWinterView(place + suffix);
+        const lighting = await page.locator('.landscape-air').evaluate(air => {
+          const layers = [...air.querySelectorAll('[data-light]')].filter(el => getComputedStyle(el).display !== 'none');
+          const box = air.getBoundingClientRect();
+          const photo = air.parentElement.getBoundingClientRect();
+          return {
+            aligned: Math.abs(box.bottom - photo.bottom) < 1 && Math.abs(box.width - photo.width) < 1,
+            active: layers.map(el => el.dataset.light),
+            animations: air.getAnimations({subtree:true}).map(animation => animation.animationName),
+          };
+        });
+        assert.ok(lighting.aligned, 'Atmosphere must follow the photograph crop.');
+        assert.deepEqual(lighting.active, [suffix ? suffix.slice(1) : 'snow']);
+        assert.ok(lighting.animations.includes('mistAlongWater'));
+        if (preset === 'ink-night') {
+          assert.ok(lighting.animations.includes('waterLight'));
+          assert.ok(lighting.animations.includes('lampFlame'));
+        }
+        assert.equal(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+      }
+      assert.equal(await page.locator('.masthead-landscape,.ambient-ornament-moon,.ambient-snow-landscape').count(), 0);
+      result.checks.push(place + ' 四主题全宽连景，侧栏无拼缝，无额外月亮和雪屋');
+    } finally {
+      await page.evaluate(value => { document.documentElement.dataset.mingyuePreset = value; }, original);
+      await page.setViewportSize(viewport);
+    }
+  };
   const openCollector = async () => {
     await page.keyboard.press('Control+k');
     await guide.getByRole('option', { name: /^采集任务中心/ }).click();
@@ -107,6 +165,7 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await page.goto(testUrl.href, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await page.locator('.connection.connected').waitFor();
     await page.locator('.workbench-simple').waitFor();
+    await checkPalettes('lake');
     assert.equal(await page.locator('header .headtools, header .workbench-mode-switch').count(), 0);
     if (process.env.WB_VERIFY_DIRECTORY) {
       await require('./test_workbench_directory.cjs')(page, evidence, result);
@@ -114,7 +173,13 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
       result.passed = true;
       return;
     }
+    const patrolTools = page.getByRole('navigation', {name: '板块工具', exact: true});
+    await patrolTools.getByRole('button', {name: '单品追踪', exact: true}).click();
+    await checkWinterView('station');
+    await patrolTools.getByRole('button', {name: '数据分析', exact: true}).click();
+    await checkWinterView('observatory');
     await openStudio();
+    await checkWinterView('atelier');
     assert(await page.getByRole('button', { name: '后台静默启动 18030 服务', exact: true }).isVisible());
     assert(await page.getByRole('button', { name: '开启上新工作台 18030', exact: true }).isVisible());
     assert(await page.getByRole('button', { name: '开启 18030', exact: true }).isVisible());
@@ -160,6 +225,8 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await mode(false);
 
     await page.getByRole('navigation', { name: '工作板块', exact: true }).getByRole('button', { name: '维护', exact: true }).click();
+    await checkPalettes('court');
+    result.checks.push('巡店、追踪、分析、上新和维护分别加载雪湖、驿站、观星台、画室和庭院，侧栏无外框');
     await page.getByRole('button', {name:'展开进阶筛选'}).click();
     await page.getByLabel('平台类目筛选', { exact: true }).waitFor();
     const storeContext = page.getByLabel('当前店铺与静默采集', { exact: true });

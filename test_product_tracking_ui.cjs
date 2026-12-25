@@ -1012,7 +1012,16 @@ async function run() {
       await page.locator('html[data-mingyue-preset="' + preset + '"]').waitFor();
       assert.deepEqual(await matte(), []);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), preset + ' 桌面超宽');
-      await fullyOpaque(page.locator('.sidebar'));
+      // The rail shares the page scenery. No scrolling product data may pass under it.
+      const rail = page.locator('.sidebar');
+      assert.deepEqual(await surfaceAlpha(rail), [0]);
+      assert.ok(await rail.evaluate(element => {
+        const edge = element.getBoundingClientRect().right;
+        const main = document.querySelector('.shell main').getBoundingClientRect();
+        const panorama = document.querySelector('.workbench-panorama').getBoundingClientRect();
+        return edge <= main.left && panorama.left === 0 && panorama.right >= main.right &&
+          getComputedStyle(element).backgroundImage === 'none';
+      }), preset + ' 侧栏与工作区共享全景，商品内容不与侧栏重叠');
       assert.deepEqual(await surfaceAlpha(dates), [0]);
       assert.deepEqual(await surfaceAlpha(tracking.locator('.tracking-rules')), [0]);
       assert.deepEqual(await surfaceAlpha(tracking.locator('.tracking-list, .tracking-metrics')), [0, 0]);

@@ -6,7 +6,7 @@ import {playMingyueSound} from './mingyue-sound';
 
 type Figure = {id: number; x: number; y: number};
 type CraneSource = 'click' | 'pointer' | 'ambient';
-type Crane = Figure & {source: CraneSource};
+type Crane = {id: number; westbound: boolean; source: CraneSource};
 
 const foreground = [
   'button, a, input, textarea, select, label, summary, [contenteditable], [tabindex]',
@@ -21,6 +21,11 @@ function openSceneryAt(event: MouseEvent) {
   return target instanceof Element && !target.closest(foreground)
     && clientX >= 0 && clientX < root.clientWidth && clientY >= 0 && clientY < root.clientHeight
     && !document.querySelector('dialog[open], [aria-modal="true"]:not(dialog):not([hidden])');
+}
+
+function inOpenSky(event: MouseEvent) {
+  return window.scrollY <= 8 && (event.clientY <= 88 ||
+    (event.target instanceof Element && event.target.closest('.patrol-zen-space') !== null));
 }
 
 function hits(figure: Element | null, x: number, y: number, padding: number) {
@@ -67,9 +72,40 @@ function SnowBoat({lit}: {lit: boolean}) {
   </svg>;
 }
 
+// A distant crane flies with its neck extended and legs trailing. The primaries
+// lag the elbow on the upstroke, with a longer glide between pairs of beats.
+const wingPoses = {
+  glide: 'M43 36 Q38 31 30 30 Q23 30 13 33 L19 29 L14 30 Q23 25 34 25 Q47 26 56 34 Z',
+  lift: 'M43 36 Q38 22 30 16 Q23 12 14 8 L19 8 L14 4 Q26 6 37 12 Q48 19 56 34 Z',
+  down: 'M43 36 Q41 48 33 56 Q26 61 17 62 L22 64 L17 66 Q31 67 40 60 Q51 51 56 34 Z',
+  fold: 'M43 36 Q40 30 31 35 Q23 38 16 43 L22 42 L18 46 Q31 42 37 40 Q48 37 56 34 Z',
+};
+const wingCycle = [
+  wingPoses.glide, wingPoses.lift, wingPoses.down, wingPoses.fold,
+  wingPoses.lift, wingPoses.down, wingPoses.fold, wingPoses.glide, wingPoses.glide,
+].join(';');
+
+function CraneWing({far}: {far?: boolean}) {
+  return <path d={wingPoses.glide} opacity={far ? 0.62 : 1}
+    transform={far ? 'translate(25 4) skewX(-24) scale(.8 .88)' : undefined}>
+    <animate attributeName="d" dur="3.8s" repeatCount="indefinite"
+      keyTimes="0;.09;.19;.26;.34;.45;.53;.61;1" values={wingCycle} />
+  </path>;
+}
+
+function DistantCrane() {
+  return <svg className="scenery-crane-art" viewBox="0 0 100 70" fill="currentColor" aria-hidden="true">
+    <CraneWing far />
+    <path d="M3 39 L35 35 Q44 29 56 33 Q63 35 77 31 Q81 26 86 31 L100 33 L85 34 Q82 36 78 34
+      Q62 40 55 39 Q46 43 35 39 L5 42 L31 38 Z" />
+    <CraneWing />
+  </svg>;
+}
+
 export default function MingyueScenery({paused}: {paused: boolean}) {
+  const sky = useRef<HTMLDivElement>(null);
   const boat = useRef<HTMLDivElement>(null);
-  const branch = useRef<HTMLImageElement>(null);
+  const branch = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
   const press = useRef<{x: number; y: number} | null>(null);
   const [night, setNight] = useState(false);
@@ -115,9 +151,17 @@ export default function MingyueScenery({paused}: {paused: boolean}) {
     let skyDistance = 0;
     let nextPointerCraneAt = 0;
 
-    function releaseCrane(x: number, y: number, source: CraneSource) {
-      const crane = {id: ++nextId.current, x, y, source};
-      setCranes(previous => previous.length < 2 ? [...previous, crane] : previous);
+    function releaseCrane(x: number, source: CraneSource) {
+      if (motion.matches || document.hidden || window.scrollY > 8 || !sky.current ||
+          document.querySelector('dialog[open]')) return;
+      const skyBox = sky.current.getBoundingClientRect();
+      const title = document.querySelector('.workbench-masthead .header-left')?.getBoundingClientRect();
+      if (!title || skyBox.width < 145 || title.right >= skyBox.left) return;
+      const crane = {id: ++nextId.current, westbound: x > root.clientWidth / 2, source};
+      setCranes(previous => {
+        if (previous.length >= 2 || (source !== 'click' && previous.length)) return previous;
+        return [...previous, crane];
+      });
     }
 
     function scheduleAmbientCrane() {
@@ -125,8 +169,7 @@ export default function MingyueScenery({paused}: {paused: boolean}) {
       if (document.hidden || motion.matches) return;
       ambientTimer = window.setTimeout(() => {
         if (document.hidden || motion.matches) return;
-        releaseCrane(root.clientWidth * (Math.random() < .5 ? .22 : .78),
-          root.clientHeight * (.16 + Math.random() * .2), 'ambient');
+        releaseCrane(root.clientWidth * Math.random(), 'ambient');
         scheduleAmbientCrane();
       }, 40000 + Math.random() * 35000);
     }
@@ -146,7 +189,7 @@ export default function MingyueScenery({paused}: {paused: boolean}) {
         : null;
       setHover(previous => previous === target ? previous : target);
 
-      if (!open || target || y > root.clientHeight * .58 || motion.matches) {
+      if (!open || target || motion.matches || !inOpenSky(event) || y > root.clientHeight * .58) {
         previousPoint = undefined;
         skyDistance = 0;
         return;
@@ -162,7 +205,7 @@ export default function MingyueScenery({paused}: {paused: boolean}) {
       if (skyDistance < 160 || at < nextPointerCraneAt) return;
       skyDistance = 0;
       nextPointerCraneAt = at + 24000 + Math.random() * 12000;
-      releaseCrane(x, Math.max(root.clientHeight * .13, y), 'pointer');
+      releaseCrane(x, 'pointer');
     }
 
     function clearHover() {
@@ -205,7 +248,7 @@ export default function MingyueScenery({paused}: {paused: boolean}) {
         setRipples(previous => [...previous.slice(-5), {id, x, y}]);
       } else if (y <= height * .58) {
         playMingyueSound('chime');
-        releaseCrane(x, Math.max(height * .13, y), 'click');
+        if (inOpenSky(event)) releaseCrane(x, 'click');
         snowBurst(x, y, 0, 9);
       }
     }
@@ -233,11 +276,9 @@ export default function MingyueScenery({paused}: {paused: boolean}) {
   }, [paused]);
 
   return <div className="mingyue-scenery" data-scenery-paused={paused} aria-hidden="true">
-    <div className="scenery-branch-sway">
-      <img key={shake} ref={branch} src="/assets/mingyue/ornament-moon-branch.png" alt="" decoding="async" draggable={false}
-        className="ambient-ornament-moon" data-scenery-branch="" data-branch-shaken={shake > 0}
-        onAnimationEnd={() => setShake(0)} />
-    </div>
+    {/* The branches are in the panorama. Keep the snow burst anchored to that part of the scene. */}
+    <div key={shake} ref={branch} className="scenery-canopy" data-scenery-branch=""
+      data-branch-shaken={shake > 0} onAnimationEnd={() => setShake(0)} />
     <div className="scenery-boat-course" hidden={paused} style={{'--scenery-journey': journey.offset} as React.CSSProperties}>
       <div className="scenery-boat-drift">
         <div ref={boat} className="scenery-boat" data-scenery-boat="" data-boat-lantern={lit ? 'on' : 'off'}
@@ -252,13 +293,13 @@ export default function MingyueScenery({paused}: {paused: boolean}) {
         <i /><i /><i />
       </div>)}
     </div>}
-    {!paused && <div data-scenery-cranes="">
-      {cranes.map(({id, x, y, source}) => <div key={id} className="scenery-crane" data-scenery-crane={source}
-        data-crane-direction={x < window.innerWidth / 2 ? 'east' : 'west'}
-        style={{left: x, top: y}} onAnimationEnd={event => {
+    {!paused && <div ref={sky} data-scenery-cranes="">
+      {cranes.map(({id, westbound, source}) => <div key={id} className="scenery-crane" data-scenery-crane={source}
+        data-crane-direction={westbound ? 'west' : 'east'}
+        onAnimationEnd={event => {
           if (event.target === event.currentTarget) setCranes(previous => previous.filter(item => item.id !== id));
         }}>
-        <img src="/assets/mingyue/scenery-crane.webp" alt="" className="scenery-crane-art" decoding="async" draggable={false} />
+        <DistantCrane />
       </div>)}
     </div>}
   </div>;
