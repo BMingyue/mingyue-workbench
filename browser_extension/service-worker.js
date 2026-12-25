@@ -179,6 +179,203 @@ chrome.webRequest.onBeforeSendHeaders.addListener((details) => {
     requestPath:kind === "ads" ? details.url : captureRequestPath(details.url),headersCapturedAt:Date.now()});
 }, {urls:["https://agentseller-us.temu.com/*","https://agentseller.temu.com/*","https://ads.temu.com/*"]}, ["requestHeaders","extraHeaders"]);
 
+const WB_UPDATE_HOST = "com.mingyue.workbench.control";
+const WB_UPDATE_API = "http://127.0.0.1:18769";
+const WB_UPDATE_STORAGE_KEY = "mingyue.update.v1";
+let wbPullUpdatePromise = null;
+
+async function wbSaveUpdateState(patch) {
+  const next = { ...patch, updatedAt: Date.now() };
+  try {
+    await chrome.storage.local.set({ [WB_UPDATE_STORAGE_KEY]: next });
+  } catch {}
+  return next;
+}
+
+async function wbReadUpdateState() {
+  try {
+    const saved = (await chrome.storage.local.get(WB_UPDATE_STORAGE_KEY))[WB_UPDATE_STORAGE_KEY];
+    if (saved && saved.state === "running" && !wbPullUpdatePromise && Date.now() - Number(saved.updatedAt || 0) > 180000) {
+      return await wbSaveUpdateState({
+        ...saved,
+        ok: false,
+        state: "error",
+        stage: "error",
+        message: "上次更新等待超时，请重新点击「一键更新工作台」。",
+        error: "timeout",
+      });
+    }
+    return saved || null;
+  } catch {
+    return null;
+  }
+}
+
+function wbSendNativeControl(payload) {
+  return new Promise((resolve, reject) => {
+    if (typeof chrome.runtime?.sendNativeMessage !== "function") {
+      reject(new Error("当前浏览器不支持原生控制通道"));
+      return;
+    }
+    chrome.runtime.sendNativeMessage(WB_UPDATE_HOST, payload, (response) => {
+      const err = chrome.runtime.lastError;
+      if (err) {
+        reject(new Error(err.message || "原生控制通道未连接"));
+        return;
+      }
+      resolve(response || {});
+    });
+  });
+}
+
+async function wbPullViaHttpFallback(nativeErr) {
+  let startResp;
+  try {
+    const resp = await fetch(`${WB_UPDATE_API}/api/bridge/pull-update`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(10000),
+    });
+    startResp = await resp.json().catch(() => ({}));
+    if (!resp.ok || !startResp?.ok) {
+      throw new Error(startResp?.error || `HTTP ${resp.status}`);
+    }
+  } catch (err) {
+    const detail = nativeErr || String(err?.message || err);
+    return {
+      ok: false,
+      state: "error",
+      stage: "error",
+      error: detail,
+      message: `无法连接本地更新通道（${detail}）。请先双击「启动明月工作台.cmd」启动后再试。`,
+    };
+  }
+
+  await wbSaveUpdateState({
+    ok: false,
+    state: "running",
+    stage: "fetching",
+    message: startResp.message || "已通过本地服务开始拉取最新更新，请稍候…",
+  });
+
+  const deadline = Date.now() + 150000;
+  let lastRunningMsg = startResp.message || "正在拉取最新更新，请稍候…";
+  while (Date.now() < deadline) {
+    await wbManualTabMessageSleep(1200);
+    try {
+      const resp = await fetch(`${WB_UPDATE_API}/api/bridge/update-status`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!resp.ok) continue;
+      const st = await resp.json().catch(() => null);
+      if (!st) continue;
+      if (st.state === "running") {
+        if (st.message && st.message !== lastRunningMsg) {
+          lastRunningMsg = st.message;
+          await wbSaveUpdateState({ ok: false, state: "running", stage: st.stage || "fetching", message: st.message });
+        }
+        continue;
+      }
+      if (st.state === "done" || st.state === "error") {
+        return st;
+      }
+    } catch {
+      // Backend may be restarting after pull; keep polling until it returns.
+    }
+  }
+  return {
+    ok: false,
+    state: "error",
+    stage: "error",
+    error: "timeout",
+    message: "拉取更新等待超时，请稍候查看工作台状态或重新点击更新。",
+  };
+}
+
+async function wbFinishWorkbenchUpdate(res) {
+  const currentExtVer = String(chrome.runtime.getManifest?.()?.version || "");
+  const diskExtVer = String(res?.extension_version || "");
+  const extVersionDiff = Boolean(diskExtVer && currentExtVer && diskExtVer !== currentExtVer);
+  const needExtReload = Boolean(res?.ok && (res?.extension_changed || extVersionDiff));
+  const needWebReload = Boolean(res?.ok && (res?.updated || res?.restarted));
+
+  let message = String(res?.message || (res?.ok ? "更新完成" : res?.error || "更新失败"));
+  if (needExtReload && !/自动重载扩展/.test(message)) {
+    message += `（扩展将自动重载至 v${diskExtVer || currentExtVer}）`;
+  }
+
+  const finalState = await wbSaveUpdateState({
+    ok: Boolean(res?.ok),
+    state: res?.ok ? "done" : "error",
+    stage: res?.ok ? "done" : "error",
+    updated: Boolean(res?.updated),
+    already_latest: Boolean(res?.already_latest),
+    before_commit: String(res?.before_commit || ""),
+    after_commit: String(res?.after_commit || ""),
+    commit_count: Number(res?.commit_count || 0),
+    extension_changed: Boolean(res?.extension_changed || extVersionDiff),
+    extension_version: diskExtVer || currentExtVer,
+    restarted: Boolean(res?.restarted),
+    reloading_extension: needExtReload,
+    message,
+    error: res?.ok ? "" : String(res?.error || message),
+  });
+
+  if (needWebReload && typeof chrome.tabs?.query === "function") {
+    try {
+      const tabs = await chrome.tabs.query({ url: ["http://127.0.0.1:5173/*"] });
+      for (const tab of tabs) {
+        if (tab?.id) chrome.tabs.reload(tab.id).catch(() => {});
+      }
+    } catch {}
+  }
+
+  if (needExtReload && typeof chrome.runtime?.reload === "function") {
+    setTimeout(() => {
+      try {
+        chrome.runtime.reload();
+      } catch {}
+    }, 1500);
+  }
+
+  return finalState;
+}
+
+function wbPullWorkbenchUpdate() {
+  if (wbPullUpdatePromise) return wbPullUpdatePromise;
+  wbPullUpdatePromise = (async () => {
+    await wbSaveUpdateState({
+      ok: false,
+      state: "running",
+      stage: "fetching",
+      message: "正在连接仓库拉取最新代码，请稍候…",
+      error: "",
+    });
+    let res = null;
+    let nativeErr = "";
+    try {
+      const nativeRes = await wbSendNativeControl({ action: "pull_update" });
+      if (nativeRes && (nativeRes.state === "done" || nativeRes.state === "error" || typeof nativeRes.ok === "boolean")) {
+        res = nativeRes;
+      } else {
+        nativeErr = "原生更新通道返回为空";
+      }
+    } catch (err) {
+      nativeErr = String(err?.message || err);
+    }
+
+    if (!res) {
+      res = await wbPullViaHttpFallback(nativeErr);
+    }
+    return await wbFinishWorkbenchUpdate(res);
+  })().finally(() => {
+    wbPullUpdatePromise = null;
+  });
+  return wbPullUpdatePromise;
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "OPEN_COLLECTOR") {
     (async () => {
@@ -272,6 +469,32 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     for (const pendingKey of pendingCapturedRequests.keys()) if (pendingKey.startsWith(key + ":")) pendingCapturedRequests.delete(pendingKey);
     sendResponse({success:true});
     return false;
+  }
+  if (message?.type === "WORKBENCH_PULL_UPDATE") {
+    if (_sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, state: "error", stage: "error", error: "来源无效", message: "仅允许本扩展弹窗发起更新" });
+      return false;
+    }
+    wbPullWorkbenchUpdate().then(sendResponse).catch((error) => sendResponse({
+      ok: false,
+      state: "error",
+      stage: "error",
+      message: "更新失败：" + String(error?.message || error),
+      error: String(error?.message || error),
+    }));
+    return true;
+  }
+  if (message?.type === "WORKBENCH_UPDATE_STATUS") {
+    if (_sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: "来源无效" });
+      return false;
+    }
+    wbReadUpdateState().then((state) => sendResponse({
+      ok: true,
+      running: Boolean(wbPullUpdatePromise),
+      status: state,
+    })).catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
+    return true;
   }
   if (message?.type !== "TEMU_TAB") return false;
   (async () => {

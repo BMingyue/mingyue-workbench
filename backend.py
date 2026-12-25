@@ -639,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
   if self.path in PRICE_BRIDGE_PATHS and self.bridge_origin():
    self.send_header('Access-Control-Allow-Origin',self.headers['Origin'])
    self.send_header('Vary','Origin')
-  if self.path in ['/api/health','/api/bridge/capture','/api/bridge/collector','/api/bridge/activity-evidence','/api/bridge/coverage','/api/bridge/gpt/bootstrap','/api/bridge/collector-control','/api/bridge/collector-accelerator-request','/api/bridge/activity-enrollment','/api/bridge/force-restart',*ORDER_BRIDGE_PATHS] and self.bridge_origin():
+  if self.path in ['/api/health','/api/bridge/capture','/api/bridge/collector','/api/bridge/activity-evidence','/api/bridge/coverage','/api/bridge/gpt/bootstrap','/api/bridge/collector-control','/api/bridge/collector-accelerator-request','/api/bridge/activity-enrollment','/api/bridge/force-restart','/api/bridge/pull-update','/api/bridge/update-status',*ORDER_BRIDGE_PATHS] and self.bridge_origin():
    self.send_header('Access-Control-Allow-Origin',self.headers['Origin'])
    self.send_header('Vary','Origin')
   super().end_headers()
@@ -649,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
    self.send_header('Access-Control-Allow-Methods','POST')
    self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type')
    return self.end_headers()
-  if self.path not in ['/api/health','/api/bridge/capture','/api/bridge/collector','/api/bridge/activity-evidence','/api/bridge/coverage','/api/bridge/gpt/bootstrap','/api/bridge/collector-control','/api/bridge/collector-accelerator-request','/api/bridge/activity-enrollment','/api/bridge/force-restart',*ORDER_BRIDGE_PATHS] or not self.bridge_bootstrap_allowed(): return self.reply({'error':'来源不受支持'},403)
+  if self.path not in ['/api/health','/api/bridge/capture','/api/bridge/collector','/api/bridge/activity-evidence','/api/bridge/coverage','/api/bridge/gpt/bootstrap','/api/bridge/collector-control','/api/bridge/collector-accelerator-request','/api/bridge/activity-enrollment','/api/bridge/force-restart','/api/bridge/pull-update','/api/bridge/update-status',*ORDER_BRIDGE_PATHS] or not self.bridge_bootstrap_allowed(): return self.reply({'error':'来源不受支持'},403)
   self.send_response(204)
   self.send_header('Access-Control-Allow-Methods','GET, POST')
   self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type, Content-Encoding')
@@ -697,7 +697,7 @@ class Handler(BaseHTTPRequestHandler):
  def allowed(self):
   if not local_request_headers(self.headers): return False
   origin=self.headers.get('Origin')
-  return not origin or origin in ['http://127.0.0.1:5173','http://localhost:5173',f'http://127.0.0.1:{PORT}'] or (self.path=='/api/health' and self.bridge_origin())
+  return not origin or origin in ['http://127.0.0.1:5173','http://localhost:5173',f'http://127.0.0.1:{PORT}'] or (self.path in ('/api/health','/api/bridge/update-status') and self.bridge_origin())
  def do_GET(self):
   try:return self._do_GET()
   except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
@@ -788,6 +788,9 @@ class Handler(BaseHTTPRequestHandler):
    except OSError:version='未知'
    return self.reply({'version':version,'available':(QUALIFICATION_ROOT/'runtime/node.exe').is_file() and (QUALIFICATION_ROOT/'temu-local-uploader.js').is_file(),'status':status})
   if url.path=='/api/health': return self._reply_data(HEALTH_RESPONSE, 'application/json; charset=utf-8', 200)
+  if url.path=='/api/bridge/update-status':
+   import native_host
+   return self.reply(native_host.update_status(data_dir=DATA))
   if url.path=='/api/colleague-browser':
    import colleague_browser
    return self.reply(colleague_browser.status(DATA))
@@ -875,7 +878,7 @@ class Handler(BaseHTTPRequestHandler):
   if url.path=='/api/sync-audit': return self.reply({'items':sync_audit.snapshot(connect,parse_qs(url.query).get('mall_id',[''])[0])})
   return self.reply({'error':'未知入口'},404)
  def do_POST(self):
-  bootstrap=self.path in ['/api/bridge/gpt/bootstrap','/api/bridge/force-restart']
+  bootstrap=self.path in ['/api/bridge/gpt/bootstrap','/api/bridge/force-restart','/api/bridge/pull-update']
   bridge=self.path in ['/api/bridge/capture','/api/bridge/collector','/api/bridge/activity-evidence','/api/bridge/coverage','/api/bridge/collector-control','/api/bridge/collector-accelerator-request','/api/bridge/activity-enrollment',*ORDER_BRIDGE_PATHS]
   if bootstrap:
    if not self.bridge_bootstrap_allowed(): return self.reply({'error':'仅允许本机浏览器扩展完成操作'},403)
@@ -927,6 +930,16 @@ class Handler(BaseHTTPRequestHandler):
     flags=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'DETACHED_PROCESS',0)
     subprocess.Popen([sys.executable,str(ROOT/'native_host.py'),'--force-restart'],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True,creationflags=flags)
     return self.reply({'ok':True,'instance_id':INSTANCE_ID,'message':'已触发明月工作台强制重启'})
+   if self.path=='/api/bridge/pull-update':
+    import native_host
+    cur=native_host.update_status(data_dir=DATA)
+    if cur.get('state')=='running':
+     return self.reply({'ok':True,'running':True,'started':False,'instance_id':INSTANCE_ID,'message':cur.get('message') or '正在拉取最新更新，请稍候…'})
+    flags=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'DETACHED_PROCESS',0)
+    env=os.environ.copy()
+    env['TEMU_WORKBENCH_DATA']=str(DATA)
+    subprocess.Popen([sys.executable,str(ROOT/'native_host.py'),'--pull-update'],cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True,creationflags=flags)
+    return self.reply({'ok':True,'running':True,'started':True,'instance_id':INSTANCE_ID,'message':'已开始拉取最新更新，请稍候…'})
    if self.path=='/api/bridge/gpt/bootstrap':
     ext_ver=''
     try: ext_ver=json.loads((ROOT/'browser_extension/manifest.json').read_text(encoding='utf-8')).get('version','')

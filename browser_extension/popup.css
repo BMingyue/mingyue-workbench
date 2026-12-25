@@ -203,6 +203,72 @@ body {
   color: #9e5854;
 }
 
+.btn-update {
+  margin-top: 9px;
+  width: 100%;
+  border-radius: 11px;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  background: linear-gradient(145deg, #e5f2ec 0%, #d7ebe2 100%);
+  border: 1px solid #9cc7b5;
+  color: #185742;
+  transition: transform 0.16s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.btn-update:hover:not(:disabled) {
+  border-color: #2c7f63;
+  background: linear-gradient(145deg, #dff0e8 0%, #cde6da 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 7px 16px -12px rgba(24, 87, 66, 0.45);
+}
+
+.btn-update:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-update:disabled {
+  opacity: 0.66;
+  cursor: wait;
+}
+
+.btn-update-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.btn-update-main strong {
+  font-size: 13px;
+  font-weight: 650;
+  color: #164f3c;
+}
+
+.btn-update-main small {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #3d6d5c;
+}
+
+.update-pill {
+  flex-shrink: 0;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  background: #216f55;
+  color: #f6fbf8;
+  white-space: nowrap;
+}
+
+.btn-update.is-busy .update-pill {
+  background: #3d6f7e;
+}
+
 .status-line {
   margin: 9px 0 0;
   min-height: 16px;

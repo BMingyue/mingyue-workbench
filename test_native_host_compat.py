@@ -182,5 +182,196 @@ class ImageStudioStopAndCacheTests(unittest.TestCase):
             self.assertEqual(uncached.call_count, 2)
 
 
+class NativeHostPullUpdateTests(unittest.TestCase):
+    def _git(self, cwd: Path, *args: str):
+        import subprocess
+        res = subprocess.run(
+            ['git', '-C', str(cwd), *args],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            check=True,
+        )
+        return res.stdout.strip()
+
+    def _init_monorepo_pair(self, tmp: Path):
+        remote = tmp / 'remote.git'
+        seed = tmp / 'seed'
+        col = tmp / 'colleague'
+        remote.mkdir()
+        seed.mkdir()
+        self._git(remote, 'init', '--bare')
+        self._git(seed, 'init', '-b', 'feature/mingyue-workbench')
+        self._git(seed, 'config', 'user.email', 'test@example.com')
+        self._git(seed, 'config', 'user.name', 'Test User')
+        wb = seed / 'mingyue-workbench'
+        (wb / 'browser_extension').mkdir(parents=True)
+        (wb / 'app').mkdir(parents=True)
+        (wb / 'backend.py').write_text('VERSION = 1\n', encoding='utf-8')
+        (wb / 'app' / 'page.css').write_text('body { color: #111; }\n', encoding='utf-8')
+        (wb / 'browser_extension' / 'manifest.json').write_text(
+            json.dumps({
+                'manifest_version': 3,
+                'name': '明月工作台',
+                'version': '0.33.15',
+                'background': {'service_worker': 'service-worker.js', 'scripts': ['service-worker.js']},
+                'browser_specific_settings': {'gecko': {'id': 'test@local'}},
+            }),
+            encoding='utf-8',
+        )
+        self._git(seed, 'add', '-A')
+        self._git(seed, 'commit', '-m', 'init')
+        self._git(seed, 'remote', 'add', 'origin', str(remote))
+        self._git(seed, 'push', '-u', 'origin', 'feature/mingyue-workbench')
+
+        import subprocess
+        subprocess.run(
+            ['git', 'clone', '-b', 'feature/mingyue-workbench', str(remote), str(col)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self._git(col, 'config', 'user.email', 'col@example.com')
+        self._git(col, 'config', 'user.name', 'Colleague')
+        return remote, seed, col
+
+    def test_pull_update_fast_forwards_monorepo_subdir_and_syncs_collector_extension(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _, seed, col = self._init_monorepo_pair(tmp)
+            col_wb = col / 'mingyue-workbench'
+            col_data = col_wb / 'data'
+            col_data.mkdir(parents=True)
+            (col_data / 'user.db').write_text('keep-my-data', encoding='utf-8')
+            (col / 'config.local.json').write_text('{"personal":true}', encoding='utf-8')
+            col_ext = col_data / 'collector-browser' / 'extension'
+            col_ext.mkdir(parents=True)
+            (col_ext / 'manifest.json').write_text('{"version":"0.33.15"}', encoding='utf-8')
+
+            # Push backend + extension update on remote
+            seed_wb = seed / 'mingyue-workbench'
+            (seed_wb / 'backend.py').write_text('VERSION = 2\n', encoding='utf-8')
+            m = json.loads((seed_wb / 'browser_extension' / 'manifest.json').read_text(encoding='utf-8'))
+            m['version'] = '0.33.16'
+            (seed_wb / 'browser_extension' / 'manifest.json').write_text(json.dumps(m), encoding='utf-8')
+            self._git(seed, 'add', '-A')
+            self._git(seed, 'commit', '-m', 'bump backend and extension')
+            self._git(seed, 'push', 'origin', 'feature/mingyue-workbench')
+
+            with patch.object(native_host, 'ROOT', col_wb), \
+                 patch.object(native_host, 'DATA', col_data), \
+                 patch.object(native_host, 'PORTABLE', False), \
+                 patch.object(native_host, '_probe_backend', return_value={'ok': True}), \
+                 patch.object(native_host, '_probe_frontend', return_value=True), \
+                 patch.object(native_host, 'force_restart', return_value={'ok': True, 'message': 'restarted'}) as restart_mock:
+                res = native_host.pull_update()
+                self.assertTrue(res['ok'], res)
+                self.assertTrue(res['updated'])
+                self.assertFalse(res['already_latest'])
+                self.assertEqual(res['commit_count'], 1)
+                self.assertTrue(res['extension_changed'])
+                self.assertEqual(res['extension_version'], '0.33.16')
+                self.assertTrue(res['restarted'])
+                restart_mock.assert_called_once()
+                self.assertEqual((col_wb / 'backend.py').read_text(encoding='utf-8'), 'VERSION = 2\n')
+                self.assertEqual((col_data / 'user.db').read_text(encoding='utf-8'), 'keep-my-data')
+                self.assertEqual((col / 'config.local.json').read_text(encoding='utf-8'), '{"personal":true}')
+                synced_manifest = json.loads((col_ext / 'manifest.json').read_text(encoding='utf-8'))
+                self.assertEqual(synced_manifest['version'], '0.33.16')
+                self.assertEqual(synced_manifest['background'], {'service_worker': 'service-worker.js'})
+                self.assertNotIn('browser_specific_settings', synced_manifest)
+
+                # Calling again reports already latest and skips restart
+                restart_mock.reset_mock()
+                res2 = native_host.pull_update()
+                self.assertTrue(res2['ok'])
+                self.assertFalse(res2['updated'])
+                self.assertTrue(res2['already_latest'])
+                self.assertFalse(res2['restarted'])
+                restart_mock.assert_not_called()
+
+    def test_pull_update_frontend_only_skips_restart_when_ports_healthy(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _, seed, col = self._init_monorepo_pair(tmp)
+            col_wb = col / 'mingyue-workbench'
+            col_data = col_wb / 'data'
+            (seed / 'mingyue-workbench' / 'app' / 'page.css').write_text('body { color: #222; }\n', encoding='utf-8')
+            self._git(seed, 'add', '-A')
+            self._git(seed, 'commit', '-m', 'css only')
+            self._git(seed, 'push', 'origin', 'feature/mingyue-workbench')
+
+            with patch.object(native_host, 'ROOT', col_wb), \
+                 patch.object(native_host, 'DATA', col_data), \
+                 patch.object(native_host, 'PORTABLE', False), \
+                 patch.object(native_host, '_probe_backend', return_value={'ok': True}), \
+                 patch.object(native_host, '_probe_frontend', return_value=True), \
+                 patch.object(native_host, 'force_restart') as restart_mock:
+                res = native_host.pull_update()
+                self.assertTrue(res['ok'], res)
+                self.assertTrue(res['updated'])
+                self.assertFalse(res['extension_changed'])
+                self.assertFalse(res['restarted'])
+                restart_mock.assert_not_called()
+
+    def test_pull_update_refuses_dirty_tracked_tree_without_discarding(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _, _, col = self._init_monorepo_pair(tmp)
+            col_wb = col / 'mingyue-workbench'
+            col_data = col_wb / 'data'
+            (col_wb / 'backend.py').write_text('LOCAL_EDIT = True\n', encoding='utf-8')
+            with patch.object(native_host, 'ROOT', col_wb), \
+                 patch.object(native_host, 'DATA', col_data):
+                res = native_host.pull_update()
+                self.assertFalse(res['ok'])
+                self.assertIn('未提交改动', res['message'])
+                self.assertEqual((col_wb / 'backend.py').read_text(encoding='utf-8'), 'LOCAL_EDIT = True\n')
+
+    def test_pull_update_refuses_diverged_branch(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _, seed, col = self._init_monorepo_pair(tmp)
+            col_wb = col / 'mingyue-workbench'
+            col_data = col_wb / 'data'
+            (seed / 'mingyue-workbench' / 'app' / 'page.css').write_text('/* remote */\n', encoding='utf-8')
+            self._git(seed, 'add', '-A')
+            self._git(seed, 'commit', '-m', 'remote change')
+            self._git(seed, 'push', 'origin', 'feature/mingyue-workbench')
+
+            (col_wb / 'app' / 'page.css').write_text('/* local */\n', encoding='utf-8')
+            self._git(col, 'add', '-A')
+            self._git(col, 'commit', '-m', 'local diverge')
+
+            with patch.object(native_host, 'ROOT', col_wb), \
+                 patch.object(native_host, 'DATA', col_data):
+                res = native_host.pull_update()
+                self.assertFalse(res['ok'])
+                self.assertIn('无法自动快进合并', res['message'])
+
+    def test_pull_update_refuses_non_git_portable_dir(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            root = Path(tmp_str) / 'portable-wb'
+            root.mkdir()
+            with patch.object(native_host, 'ROOT', root), \
+                 patch.object(native_host, 'DATA', root / 'data'):
+                res = native_host.pull_update()
+                self.assertFalse(res['ok'])
+                self.assertIn('不是 Git 仓库', res['message'])
+
+    def test_update_status_recovers_stale_dead_pid(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            data = Path(tmp_str) / 'data'
+            data.mkdir()
+            (data / 'update-status.json').write_text(
+                json.dumps({'ok': False, 'state': 'running', 'stage': 'fetching', 'pid': 99999999, 'message': '拉取中'}),
+                encoding='utf-8',
+            )
+            with patch.object(native_host, '_pid_alive', return_value=False):
+                st = native_host.update_status(data_dir=data)
+                self.assertEqual(st['state'], 'error')
+                self.assertIn('意外中断', st['message'])
+
+
 if __name__ == '__main__':
     unittest.main()

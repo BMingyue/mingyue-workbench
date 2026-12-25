@@ -20,6 +20,8 @@
   const textApi = document.getElementById('text-api');
   const openBtn = document.getElementById('workbench-open');
   const restartBtn = document.getElementById('workbench-restart');
+  const updateBtn = document.getElementById('workbench-update');
+  const updatePill = document.getElementById('update-pill');
   const actionStatus = document.getElementById('action-status');
 
   const presetBtns = [...document.querySelectorAll('.preset-btn')];
@@ -31,9 +33,25 @@
   const valOrnament = document.getElementById('val-ornament');
   const resetThemeBtn = document.getElementById('theme-reset');
 
-  const extVersion = chrome.runtime.getManifest?.()?.version || '0.31.0';
+  const extVersion = chrome.runtime.getManifest?.()?.version || '0.33.16';
+  const UPDATE_STORAGE_KEY = 'mingyue.update.v1';
   let currentTheme = { ...DEFAULT_THEME };
   let busyRestart = false;
+  let busyUpdate = false;
+  let updatePollTimer = null;
+
+  function syncActionButtons() {
+    const busy = busyRestart || busyUpdate;
+    openBtn.disabled = busy;
+    restartBtn.disabled = busy;
+    if (updateBtn) {
+      updateBtn.disabled = busy;
+      updateBtn.classList.toggle('is-busy', busyUpdate);
+    }
+    if (updatePill) {
+      updatePill.textContent = busyUpdate ? '更新中…' : '拉取更新';
+    }
+  }
 
   function setStatus(text, tone = '') {
     actionStatus.textContent = text;
@@ -139,10 +157,9 @@
   }
 
   async function forceRestartWorkbench() {
-    if (busyRestart) return;
+    if (busyRestart || busyUpdate) return;
     busyRestart = true;
-    restartBtn.disabled = true;
-    openBtn.disabled = true;
+    syncActionButtons();
     setStatus('正在强制重启本地 5173 与 18769 服务，请稍候…');
 
     let restarted = false;
@@ -205,8 +222,110 @@
     }
 
     busyRestart = false;
-    restartBtn.disabled = false;
-    openBtn.disabled = false;
+    syncActionButtons();
+  }
+
+  function stopUpdatePoller() {
+    if (updatePollTimer) {
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+    }
+  }
+
+  async function pollLiveUpdateStage() {
+    try {
+      const resp = await fetch(`${API_BASE}/api/bridge/update-status`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(2500),
+      });
+      if (resp.ok) {
+        const st = await resp.json().catch(() => null);
+        if (st?.state === 'running' && st?.message) {
+          setStatus(st.message);
+          return;
+        }
+      }
+    } catch {}
+    try {
+      const saved = (await chrome.storage.local.get(UPDATE_STORAGE_KEY))[UPDATE_STORAGE_KEY];
+      if (saved?.state === 'running' && saved?.message) {
+        setStatus(saved.message);
+      }
+    } catch {}
+  }
+
+  function startUpdatePoller() {
+    stopUpdatePoller();
+    updatePollTimer = setInterval(() => {
+      void pollLiveUpdateStage();
+    }, 1200);
+  }
+
+  async function pullUpdateWorkbench() {
+    if (busyUpdate || busyRestart) return;
+    busyUpdate = true;
+    syncActionButtons();
+    setStatus('正在连接仓库拉取最新代码，请稍候…');
+    startUpdatePoller();
+
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'WORKBENCH_PULL_UPDATE' });
+      stopUpdatePoller();
+      await probePorts();
+      if (res?.ok) {
+        setStatus(res.message || '明月工作台已更新完成', 'ok');
+      } else {
+        setStatus(res?.message || res?.error || '一键更新失败，请稍后重试', 'err');
+      }
+    } catch (err) {
+      stopUpdatePoller();
+      setStatus('一键更新失败：' + String(err?.message || err), 'err');
+    } finally {
+      busyUpdate = false;
+      syncActionButtons();
+    }
+  }
+
+  async function restoreUpdateStatus() {
+    try {
+      const info = await chrome.runtime.sendMessage({ type: 'WORKBENCH_UPDATE_STATUS' }).catch(() => null);
+      const st = info?.status || (await chrome.storage.local.get(UPDATE_STORAGE_KEY))[UPDATE_STORAGE_KEY];
+      if (!st) return;
+      if (info?.running || st.state === 'running') {
+        busyUpdate = true;
+        syncActionButtons();
+        setStatus(st.message || '正在拉取最新更新，请稍候…');
+        startUpdatePoller();
+        return;
+      }
+      const ageMs = Date.now() - Number(st.updatedAt || 0);
+      if (ageMs >= 0 && ageMs <= 5 * 60 * 1000 && st.message) {
+        if (st.state === 'done') {
+          setStatus(st.message, 'ok');
+        } else if (st.state === 'error') {
+          setStatus(st.message, 'err');
+        }
+      }
+    } catch {}
+  }
+
+  if (chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes[UPDATE_STORAGE_KEY]) return;
+      const st = changes[UPDATE_STORAGE_KEY].newValue;
+      if (!st) return;
+      if (st.state === 'running') {
+        busyUpdate = true;
+        syncActionButtons();
+        if (st.message) setStatus(st.message);
+      } else if (st.state === 'done' || st.state === 'error') {
+        stopUpdatePoller();
+        busyUpdate = false;
+        syncActionButtons();
+        setStatus(st.message || (st.state === 'done' ? '更新完成' : '更新失败'), st.state === 'done' ? 'ok' : 'err');
+        void probePorts();
+      }
+    });
   }
 
   function renderThemeUI(theme) {
@@ -241,6 +360,7 @@
 
   openBtn.addEventListener('click', () => void openWorkbench());
   restartBtn.addEventListener('click', () => void forceRestartWorkbench());
+  updateBtn?.addEventListener('click', () => void pullUpdateWorkbench());
 
   for (const btn of presetBtns) {
     btn.addEventListener('click', () => {
@@ -272,4 +392,6 @@
 
   void loadTheme();
   void probePorts();
+  void restoreUpdateStatus();
+  window.addEventListener('unload', stopUpdatePoller);
 })();
