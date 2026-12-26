@@ -136,9 +136,9 @@
     }
     return [...groups.values()].map(group => {
       if (group.length === 1) return group[0];
-      const complete = group.filter(p => p.category && p.opportunity);
+      const complete = group.filter(p => p.category && (p.opportunity || p.canStop));
       if (complete.length === 1) return complete[0];
-      return {...group[0], opportunity: false, ambiguity: true};
+      return {...group[0], opportunity: false, canStop: false, ambiguity: true};
     });
   }
   function overlay(title, predicate) {

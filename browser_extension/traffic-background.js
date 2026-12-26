@@ -413,16 +413,9 @@
       }
       throw Error('处理结果不属于当前窗口');
     }
-    const prepared = worker.prepared?.pending.key === candidate.key ? worker.prepared.pending : null;
-    if (worker.prepared && !prepared) throw Error('并发回报与当前提交的商品不一致');
-    if (reported === 'success' && !prepared) throw Error('提交尚未持久化，不能登记成功');
-    if (message.record && ((message.record.key && message.record.key !== candidate.key) ||
-        (message.record.id && message.record.id !== candidate.id))) throw Error('并发回报的商品标识不一致');
-    if (message.notSubmitted === true && reported === 'success') throw Error('商品未提交，不能登记成功');
-    if (message.outcomeTimeout === true && (reported !== 'unknown' || message.notSubmitted === true)) {
-      throw Error('提交超时回报与商品结果不一致');
-    }
     if (run.taskKind === 'stop') {
+      if (message.record && ((message.record.key && message.record.key !== candidate.key) ||
+          (message.record.id && message.record.id !== candidate.id))) throw Error('并发回报的商品标识不一致');
       worker.assigned.delete(candidate.key);
       const stopResult = ['success', 'skipped'].includes(reported) ? reported : 'failed';
       addRecord(run, worker, candidate, stopResult, reason || (stopResult === 'success' ? '关闭成功' : '异常跳过'), message.record?.prices || []);
@@ -439,6 +432,15 @@
         await progressRun(run);
       }
       return {ok:true,continueRun:!run.stopped,state:run.phase};
+    }
+    const prepared = worker.prepared?.pending.key === candidate.key ? worker.prepared.pending : null;
+    if (worker.prepared && !prepared) throw Error('并发回报与当前提交的商品不一致');
+    if (reported === 'success' && !prepared) throw Error('提交尚未持久化，不能登记成功');
+    if (message.record && ((message.record.key && message.record.key !== candidate.key) ||
+        (message.record.id && message.record.id !== candidate.id))) throw Error('并发回报的商品标识不一致');
+    if (message.notSubmitted === true && reported === 'success') throw Error('商品未提交，不能登记成功');
+    if (message.outcomeTimeout === true && (reported !== 'unknown' || message.notSubmitted === true)) {
+      throw Error('提交超时回报与商品结果不一致');
     }
     const cleanupFailed = message.cleanupFailed === true;
     const recoverable = run.phase === 'running' && prepared && reported === 'unknown' && message.outcomeTimeout === true && !serverError && !cleanupFailed;

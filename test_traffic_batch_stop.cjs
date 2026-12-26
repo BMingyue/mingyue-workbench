@@ -103,7 +103,7 @@ function stopProductHarness(action) {
     }, cleanupStop:async() => events.push('cleanup'), record:async(item,result,reason) => records.push({item,result,reason}), log:() => {},
     document:{dispatchEvent:() => {}}, KeyboardEvent: function () {}
   });
-  vm.runInContext(extract('  async function stopProduct(product) {', '\n  async function processProduct(product)'), context);
+  vm.runInContext(extract('  async function stopProduct(product, options = {}) {', '\n  async function processProduct(product)'), context);
   return {context,events,records,product};
 }
 
@@ -126,7 +126,7 @@ test('failure toast and bounded timeout become per-item skips while the next ite
 });
 
 test('runner keeps the existing apply extraction boundaries and contains stop UI, CSV, and safety branches', () => {
-  for (const marker of ['version = \'2.1.1\'', 'STOP_SCAN_LIMIT = 100', 'id="batchStop"', 'async function cleanupStop', 'async function stopProduct', 'taskKind:state.mode', '关闭成功', 'temu-批量关闭加速结果-']) {
+  for (const marker of ['version = \'2.1.2\'', 'STOP_SCAN_LIMIT = 100', 'id="batchStop"', 'async function cleanupStop', 'async function waitForStopProduct', 'async function stopProduct(product, options = {})', 'taskKind:state.mode', '关闭成功', 'temu-批量关闭加速结果-']) {
     assert.ok(runnerSource.includes(marker), marker);
   }
   const boundaries = [
@@ -255,7 +255,7 @@ test('real Chromium loads the stop runner, processes a two-page fixture, and exp
   } finally { await browser.close(); }
 });
 
-test('real VM coordinator runs two stop workers, preserves storage, and halts on terminal reports', async () => {
+test('real VM coordinator accepts two-lane stop successes without prepare and keeps apply strict', async () => {
   const tabs = new Map([[1,{id:1,windowId:1,url:target,status:'complete'}]]);
   const local = {trafficPending:[{id:'9001',key:'spu:9001'}],trafficConfirmedSuccess:[{id:'9002',key:'spu:9002',expiresAt:new Date(Date.now()+86400000).toISOString()}]};
   const session = {}; const listeners = {}; let nextTab = 1;
@@ -282,13 +282,17 @@ test('real VM coordinator runs two stop workers, preserves storage, and halts on
   const claims = await Promise.all(workers.map(tab=>send({type:'TRAFFIC_WORKER_CLAIM'},tab)));
   assert.ok(claims.every(item=>item.state==='claimed'));
   const before = structuredClone(local);
-  for (const [index,tab] of workers.entries()) for (const item of claims[index].candidates) {
-    const result = index === 0 ? 'failed' : 'skipped';
-    await send({type:'TRAFFIC_WORKER_REPORT',key:item.key,result,reason:'真实 VM 单件回报'},tab);
+  const stopResults = [['success','failed'],['success','skipped']];
+  for (const [index,tab] of workers.entries()) for (const [itemIndex,item] of claims[index].candidates.entries()) {
+    const reply = await send({type:'TRAFFIC_WORKER_REPORT',key:item.key,result:stopResults[index][itemIndex],reason:'真实 VM 单件回报'},tab);
+    assert.equal(reply.ok,true,JSON.stringify(reply));
   }
   for (let i=0;i<20;i++) { const status=await send({type:'TRAFFIC_PARALLEL_STATUS'}); if(status.status?.phase==='finished') break; await new Promise(resolve=>setTimeout(resolve,10)); }
   const finished = (await send({type:'TRAFFIC_PARALLEL_STATUS'})).status;
   assert.equal(finished.phase,'finished');
+  assert.equal(finished.records.filter(item => item.result === 'success').length,2);
+  assert.equal(finished.records.filter(item => item.result === 'failed').length,1);
+  assert.equal(finished.records.filter(item => item.result === 'skipped').length,1);
   assert.deepEqual(local,before);
   await send({trafficLock:'release'});
 
@@ -302,6 +306,103 @@ test('real VM coordinator runs two stop workers, preserves storage, and halts on
   const terminalReply=await send({type:'TRAFFIC_WORKER_REPORT',result:'fatalServer',terminal:true,reason:'切店'},newWorkers[0]);
   assert.equal(terminalReply.continueRun,false);
   assert.equal((await send({type:'TRAFFIC_PARALLEL_STATUS'})).status.phase,'finished');
+
+  await send({trafficLock:'release'});
+  local.trafficPending = null;
+  local.trafficConfirmedSuccess = [];
+  const applyBefore = structuredClone(local);
+  const applyConfig = {...config,mode:'workbench',plan:{mallId:'1',products:{}}};
+  assert.equal((await send({trafficLock:'acquire',mode:'apply'})).ok,true);
+  const applyStarted = await send({type:'TRAFFIC_PARALLEL_START',taskKind:'apply',config:applyConfig,candidates,concurrency:2,windowMode:'tabs',mallId:'1'});
+  assert.equal(applyStarted.ok,true,JSON.stringify(applyStarted));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  const applyWorkers=[...tabs.values()].filter(tab=>tab.id!==1);
+  for(const tab of applyWorkers){await send({type:'TRAFFIC_WORKER_REGISTER'},tab);await send({type:'TRAFFIC_WORKER_READY'},tab);}
+  const applyClaim = await send({type:'TRAFFIC_WORKER_CLAIM'},applyWorkers[0]);
+  assert.equal(applyClaim.state,'claimed');
+  const applyReply = await send({type:'TRAFFIC_WORKER_REPORT',key:applyClaim.candidates[0].key,result:'success',reason:'未准备即回报'},applyWorkers[0]);
+  assert.equal(applyReply.ok,false);
+  assert.match(applyReply.message,/提交尚未持久化，不能登记成功/);
+  assert.deepEqual(local,applyBefore);
+  await send({trafficLock:'release'});
+});
+
+test('real Chromium concurrent workers wait for delayed stop cards and quickly skip explicit alternatives', async () => {
+  const browser = await chromium.launch({headless:true, executablePath:process.env.WORKBENCH_TEST_CHROME || path.resolve('runtime/gpt-chrome/chrome-win64/chrome.exe')});
+  try {
+    const context = await browser.newContext({viewport:{width:1280,height:800}});
+    await context.route('https://agentseller-us.temu.com/**', route => route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
+    const setupWorker = async ({workerId,runId,id,delay,alternative}) => {
+      const page = await context.newPage();
+      await page.goto(`${target}?wb_traffic_worker=${workerId}&wb_traffic_run=${runId}`, {waitUntil:'domcontentloaded'});
+      await page.setContent('<div id="fixture"></div>');
+      await page.evaluate(() => { document.cookie = 'mallid=1; path=/'; });
+      const mock = `window.__workerMock={claims:0,reports:[],started:performance.now()};window.chrome={runtime:{id:'${workerId}',onMessage:{addListener(){}},sendMessage:async message=>{const state=window.__workerMock;if(message.type==='WB_SLEEP')return {ok:true};if(message.type==='TRAFFIC_FETCH_WORKBENCH_PLAN')return {ok:false,error:'stop mode'};if(message.type==='TRAFFIC_WORKER_REGISTER')return {ok:true,config:{mode:'stop',markupCents:100,maxPages:2,delayMs:80,scanPageDelayMs:0,concurrency:1,windowMode:'tabs',timeoutMs:1000,resultTimeoutMs:800},mallId:'1',workerNumber:1};if(message.type==='TRAFFIC_WORKER_READY'||message.type==='TRAFFIC_WORKER_GATE')return {ok:true,state:'running'};if(message.type==='TRAFFIC_WORKER_CLAIM'){if(state.claims++===0)return {ok:true,state:'claimed',candidates:[{id:'${id}',goodsId:'${id}',key:'${id}',title:'fixture',category:'fixture',tags:[],canStop:true,page:1}]};return {ok:true,state:'done'};}if(message.type==='TRAFFIC_WORKER_REPORT'){state.reports.push({result:message.result,reason:message.reason,time:performance.now()-state.started});return {ok:true,continueRun:true,state:'running'};}if(message.type==='TRAFFIC_WORKER_EXIT'||message.trafficLock)return {ok:true};return {ok:true};}},storage:{local:{get:async()=>({trafficConfig:{markupCents:100,maxPages:2,delayMs:80,scanPageDelayMs:0,concurrency:1,windowMode:'tabs',timeoutMs:1000,resultTimeoutMs:800}}),set:async()=>{}},session:{get:async()=>({}),set:async()=>{},remove:async()=>{}}}};`;
+      await page.addScriptTag({content:mock});
+      await page.addScriptTag({content:rulesSource});
+      await page.addScriptTag({content:adapterSource});
+      await page.addScriptTag({content:scanSource});
+      await page.evaluate(({id,delay,alternative}) => {
+        let cardReady = false, drawerOpen = false, confirmationOpen = false, confirmed = false;
+        const row = document.createElement('div');
+        row.textContent = 'SPU ID: ' + id;
+        document.body.append(row);
+        const product = () => ({id,goodsId:id,key:id,title:'fixture',category:'fixture',tags:[],canStop:cardReady && !alternative,element:row});
+        const D = TrafficDOM;
+        D.allowedPage = () => true;
+        D.searchControls = () => ({});
+        D.searchBySpuIds = async () => {
+          cardReady = false;
+          row.textContent = 'SPU ID: ' + id;
+          setTimeout(() => { cardReady = true; row.textContent = 'SPU ID: ' + id + (alternative ? ' 立即开启 优化建议' : ' 流量增长中 查看效果'); }, delay);
+        };
+        D.refreshIdentities = async () => {};
+        D.products = () => [product()];
+        D.sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+        D.serverProblem = () => '';
+        D.control = (scope, labels) => labels.includes('查看效果') ? {kind:'view'} : {kind:'confirm'};
+        D.click = element => {
+          if (element.kind === 'view') drawerOpen = true;
+          else if (element.kind === 'stop') confirmationOpen = true;
+          else if (element.kind === 'confirm') { confirmationOpen = false; confirmed = true; }
+        };
+        D.stopDrawer = () => drawerOpen ? {} : null;
+        D.drawer = () => drawerOpen ? {} : null;
+        D.stopDrawerState = () => ({loading:false,statusText:'进行中',alreadyStopped:false,control:drawerOpen ? {kind:'stop'} : null,disabled:false,contentReady:true});
+        D.stopConfirmation = () => confirmationOpen ? {} : null;
+        D.stopCancelControl = () => null;
+        D.stopControl = () => drawerOpen ? {kind:'stop'} : null;
+        D.stopTab = () => null;
+        D.stopStatus = () => '进行中';
+        D.verifyIdentity = () => {};
+        D.disabled = () => false;
+        D.closeDrawer = () => { drawerOpen = false; };
+        D.stopOutcomeTracker = () => ({arm(){},read(){return confirmed ? {kind:'success',message:'操作成功'} : null;},close(){}});
+        D.hasVisibleStopSuccessNotice = () => false;
+      }, {id,delay,alternative});
+      await page.addScriptTag({content:runnerSource});
+      return page;
+    };
+    const [delayedPage,alternativePage] = await Promise.all([
+      setupWorker({workerId:'worker-delay',runId:'run-delay-1234',id:'7101',delay:350,alternative:false}),
+      setupWorker({workerId:'worker-alt',runId:'run-alt-12345',id:'7102',delay:0,alternative:true})
+    ]);
+    await Promise.all([
+      delayedPage.waitForFunction(() => window.__workerMock.reports.length > 0, null, {timeout:10000}),
+      alternativePage.waitForFunction(() => window.__workerMock.reports.length > 0, null, {timeout:10000})
+    ]);
+    const result = await delayedPage.evaluate(() => window.__workerMock.reports[0]);
+    const alternativeResult = await alternativePage.evaluate(() => window.__workerMock.reports[0]);
+    assert.equal(result.result,'success',JSON.stringify(result));
+    assert.ok(result.time - 0 >= 300, JSON.stringify(result));
+    assert.equal(alternativeResult.result,'skipped',JSON.stringify(alternativeResult));
+    assert.match(alternativeResult.reason,/当前商品没有可关闭的流量加速入口/);
+    assert.ok(alternativeResult.time < 1800, JSON.stringify(alternativeResult));
+    await delayedPage.close();
+    await alternativePage.close();
+  } finally {
+    await browser.close();
+  }
 });
 
 test('real Chromium cleanupStop closes confirmation and drawer in separate bounded stages', async () => {

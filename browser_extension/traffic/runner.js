@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const version = '2.1.1';
+  const version = '2.1.2';
   const STOP_SCAN_LIMIT = 100;
   if (globalThis.__temuTrafficAssistant?.version === version) { globalThis.__temuTrafficAssistant.show(); return; }
   if (globalThis.__temuTrafficAssistant?.state.running || globalThis.__temuTrafficAssistant?.state.starting) return;
@@ -301,6 +301,29 @@
     }
     throw Object.assign(new Error(description + '等待超时' + (lastError ? '：' + lastError.message : '')), {waitTimeout:!lastError,priceCheck:lastError?.priceCheck,searchUnsupported:lastError?.searchUnsupported});
   }
+  function productRowText(product) {
+    return String(product?.element?.innerText || product?.element?.textContent || product?.text || '');
+  }
+  async function waitForStopProduct(item, initial) {
+    let latest = initial;
+    let nonStopSince = 0;
+    const deadline = Date.now() + Math.min(activeConfig.timeoutMs, 2500);
+    for (;;) {
+      await gate();
+      const current = D.products().find(product => product.id === item.id && product.key === item.key);
+      if (current) latest = current;
+      const match = R.matchStopProduct(latest);
+      if (match.ok) return {product:latest, match};
+      if (/立即开启|近7日|曝光订单转化率|优化建议/.test(productRowText(latest))) {
+        nonStopSince ||= Date.now();
+        if (Date.now() - nonStopSince >= 500) return {product:latest, match};
+      } else {
+        nonStopSince = 0;
+      }
+      if (Date.now() >= deadline) return {product:latest, match};
+      await D.sleep(100);
+    }
+  }
   async function settle(ms = activeConfig.delayMs) {
     await gate(); if (ms > 0) await D.sleep(ms); await gate();
   }
@@ -416,7 +439,7 @@
       state.counts.seen++;
       const match = R.matchStopProduct(product);
       if (!match.ok) await record(item,'skipped',match.reason);
-      else await stopProduct(product);
+      else await stopProduct(product,{prevalidated:true});
     };
     await gate();
     await D.refreshIdentities();
@@ -545,9 +568,15 @@
           const matches = D.products().filter(product => product.id === item.id && product.key === item.key);
           if (matches.length !== 1) await record(item,'skipped','查询结果中未找到唯一匹配的SPU');
           else {
-            const match = activeConfig.mode === 'stop' ? R.matchStopProduct(matches[0]) : R.matchProduct(matches[0],activeConfig);
+            let matchedProduct = matches[0];
+            let match = activeConfig.mode === 'stop' ? R.matchStopProduct(matchedProduct) : R.matchProduct(matchedProduct,activeConfig);
+            if (activeConfig.mode === 'stop' && !match.ok) {
+              const waited = await waitForStopProduct(item, matchedProduct);
+              matchedProduct = waited.product;
+              match = waited.match;
+            }
             if (!match.ok) await record(item,'skipped',match.reason);
-            else if (activeConfig.mode === 'stop') await stopProduct(matches[0]);
+            else if (activeConfig.mode === 'stop') await stopProduct(matchedProduct,{prevalidated:true});
             else await processProduct(matches[0]);
           }
           candidate = null;
@@ -585,7 +614,7 @@
       try { await trafficMessage('TRAFFIC_WORKER_EXIT'); } catch {}
     }
   }
-  async function stopProduct(product) {
+  async function stopProduct(product, options = {}) {
     state.attempted ||= new Set();
     if (state.attempted.has(product.id)) return;
     if (state.attempted.size) await settle();
@@ -607,9 +636,15 @@
       await D.refreshIdentities();
       const live = D.products().filter(item => item.id === product.id && item.key === product.key);
       if (live.length !== 1) throw new Error('关闭前未找到唯一匹配的商品');
-      const match = R.matchStopProduct(live[0]);
+      let target = live[0];
+      let match = R.matchStopProduct(target);
+      if (!match.ok && options.prevalidated) {
+        const waited = await waitForStopProduct(product, target);
+        target = waited.product;
+        match = waited.match;
+      }
       if (!match.ok) { await save('skipped', match.reason); return; }
-      await act(D.control(live[0].element, ['查看效果']));
+      await act(D.control(target.element, ['查看效果']));
       let drawer = await waitFor(() => D.stopDrawer?.() || D.drawer?.(), '商品数据分析抽屉', {timeout:Math.min(activeConfig.timeoutMs, 10000)});
       D.verifyIdentity(drawer, product, activeConfig);
       const openedAt = Date.now();
@@ -953,7 +988,7 @@
             continue;
           }
           await gate();
-          if (mode === 'stop') await stopProduct(products[index]);
+          if (mode === 'stop') await stopProduct(products[index],{prevalidated:true});
           else await applyOne(products[index]);
         }
         refreshCounts();
