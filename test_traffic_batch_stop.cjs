@@ -126,7 +126,7 @@ test('failure toast and bounded timeout become per-item skips while the next ite
 });
 
 test('runner keeps the existing apply extraction boundaries and contains stop UI, CSV, and safety branches', () => {
-  for (const marker of ['version = \'2.1.2\'', 'STOP_SCAN_LIMIT = 100', 'id="batchStop"', 'async function cleanupStop', 'async function waitForStopProduct', 'async function stopProduct(product, options = {})', 'taskKind:state.mode', '关闭成功', 'temu-批量关闭加速结果-']) {
+  for (const marker of ['version = \'2.1.3\'', 'STOP_SCAN_LIMIT = 100', 'id="batchStop"', 'id="clearProtection"', 'protectionCount', 'async function clearConfirmedProtection', 'async function cleanupStop', 'async function waitForStopProduct', 'async function stopProduct(product, options = {})', 'taskKind:state.mode', '关闭成功', 'temu-批量关闭加速结果-']) {
     assert.ok(runnerSource.includes(marker), marker);
   }
   const boundaries = [
@@ -187,10 +187,10 @@ test('real Chromium loads the stop runner, processes a two-page fixture, and exp
       if(message.trafficLock==='release'||message.trafficLock==='heartbeat')return {ok:true};
       if(message.type==='WORKBENCH_AUTO_STATUS')return {ok:true,enabled:false};
       if(message.type==='WORKBENCH_AUTO_ENABLE')return {ok:true,enabled:false};
-      return {ok:true};},onMessage:{addListener(){}}},storage:{local:{get:async()=>({
-        trafficConfig:{markupCents:100,maxPages:2,delayMs:80,scanPageDelayMs:0,concurrency:1,windowMode:'tabs',timeoutMs:1000,resultTimeoutMs:500},
-        trafficPending:[{id:'9901',key:'spu:9901'}],trafficConfirmedSuccess:[{id:'9902',key:'spu:9902',expiresAt:new Date(Date.now()+86400000).toISOString()}]
-      }),set:async patch=>{window.__storagePatch=patch;}},session:{get:async()=>({}),set:async()=>{},remove:async()=>{}}}};`});
+      return {ok:true};},onMessage:{addListener(){}}},storage:{local:{get:async()=>(window.__localStorage || (window.__localStorage={
+         trafficConfig:{markupCents:100,maxPages:2,delayMs:80,scanPageDelayMs:0,concurrency:1,windowMode:'tabs',timeoutMs:1000,resultTimeoutMs:500},
+         trafficPending:[{id:'9901',key:'spu:9901'}],trafficConfirmedSuccess:[{id:'9902',key:'spu:9902',expiresAt:new Date(Date.now()+86400000).toISOString()}]
+       })),set:async patch=>{Object.assign(window.__localStorage || {},patch);window.__storagePatch=patch;}},session:{get:async()=>({}),set:async()=>{},remove:async()=>{}}}};`});
     await page.addScriptTag({content:readFileSync(path.join(__dirname,'browser_extension/traffic/identity-reader.js'),'utf8')});
     await page.addScriptTag({content:rulesSource});
     await page.addScriptTag({content:adapterSource});
@@ -227,6 +227,21 @@ test('real Chromium loads the stop runner, processes a two-page fixture, and exp
     await page.addScriptTag({content:readFileSync(path.join(__dirname,'browser_extension/workbench-panel-drag.js'),'utf8')});
     await page.addScriptTag({content:runnerSource});
     await page.waitForFunction(() => document.querySelector('[data-traffic-assistant]')?.shadowRoot?.getElementById('batchStop'));
+    await page.waitForFunction(() => document.querySelector('[data-traffic-assistant]')?.shadowRoot?.getElementById('clearProtection'));
+    const protectionBefore = await page.evaluate(() => {
+      const root = document.querySelector('[data-traffic-assistant]').shadowRoot;
+      return {count:root.getElementById('protectionCount').textContent, disabled:root.getElementById('clearProtection').disabled};
+    });
+    assert.equal(protectionBefore.count, '1');
+    assert.equal(protectionBefore.disabled, false);
+    await page.evaluate(() => document.querySelector('[data-traffic-assistant]').shadowRoot.getElementById('clearProtection').click());
+    await page.waitForFunction(() => window.__storagePatch?.trafficConfirmedSuccess?.length === 0);
+    const protectionAfter = await page.evaluate(() => ({
+      count:document.querySelector('[data-traffic-assistant]').shadowRoot.getElementById('protectionCount').textContent,
+      pending:window.__storagePatch?.trafficPending
+    }));
+    assert.equal(protectionAfter.count, '0');
+    assert.equal(protectionAfter.pending, undefined);
     for (const preset of ['celadon-soft','parchment-warm','moon-ivory','ink-night']) {
       const bounds = await page.evaluate(theme => {
         const host = document.querySelector('[data-traffic-assistant]'); host.dataset.moonUi='traffic'; host.dataset.moonPreset=theme;
@@ -257,7 +272,7 @@ test('real Chromium loads the stop runner, processes a two-page fixture, and exp
 
 test('real VM coordinator accepts two-lane stop successes without prepare and keeps apply strict', async () => {
   const tabs = new Map([[1,{id:1,windowId:1,url:target,status:'complete'}]]);
-  const local = {trafficPending:[{id:'9001',key:'spu:9001'}],trafficConfirmedSuccess:[{id:'9002',key:'spu:9002',expiresAt:new Date(Date.now()+86400000).toISOString()}]};
+  const local = {trafficPending:[{id:'9001',key:'spu:9001'}],trafficConfirmedSuccess:[{id:'1001',key:'2001',expiresAt:new Date(Date.now()+86400000).toISOString()},{id:'9002',key:'spu:9002',expiresAt:new Date(Date.now()+86400000).toISOString()}]};
   const session = {}; const listeners = {}; let nextTab = 1;
   const select = (data, keys) => Object.fromEntries([keys].flat().map(key => [key, structuredClone(data[key])]));
   const chrome = {
@@ -293,7 +308,8 @@ test('real VM coordinator accepts two-lane stop successes without prepare and ke
   assert.equal(finished.records.filter(item => item.result === 'success').length,2);
   assert.equal(finished.records.filter(item => item.result === 'failed').length,1);
   assert.equal(finished.records.filter(item => item.result === 'skipped').length,1);
-  assert.deepEqual(local,before);
+  assert.deepEqual(local.trafficPending, before.trafficPending);
+  assert.deepEqual(local.trafficConfirmedSuccess, [before.trafficConfirmedSuccess[1]]);
   await send({trafficLock:'release'});
 
   const second = await send({trafficLock:'acquire',mode:'stop'});
@@ -705,6 +721,74 @@ test('stop scan caps multi-page lists at 100 items, starts from current page, an
   assert.equal(summaryB.complete, true);
   assert.equal(jumpedToFirst, false);
   assert.equal(summaryB.scanned, 56);
+});
+
+test('real Chromium apply reports 14-day protected skips clearly and keeps clearProtection clickable afterward', async () => {
+  const browser = await chromium.launch({headless:true, executablePath:process.env.WORKBENCH_TEST_CHROME || path.resolve('runtime/gpt-chrome/chrome-win64/chrome.exe')});
+  try {
+    const context = await browser.newContext({viewport:{width:1280,height:800}});
+    await context.route('https://agentseller-us.temu.com/**', route => route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
+    const page = await context.newPage();
+    await page.goto(target, {waitUntil:'domcontentloaded'});
+    await page.setContent(`<table><tbody>
+      <tr><td>商品一<div>类目：小盖毯</div><div>SPU ID: 8101</div></td><td>该商品已获得开启流量加速器机会 <button>立即开启</button></td></tr>
+      <tr><td>商品二<div>类目：小盖毯</div><div>SPU ID: 8102</div></td><td>该商品已获得开启流量加速器机会 <button>立即开启</button></td></tr>
+    </tbody></table>`);
+    await page.evaluate(() => { document.cookie = 'mallid=1; path=/'; });
+    await page.addScriptTag({content:`window.__store = {
+      trafficConfig:{markupCents:100,maxPages:2,delayMs:80,scanPageDelayMs:0,concurrency:2,windowMode:'tabs',timeoutMs:1000,resultTimeoutMs:500},
+      trafficConfirmedSuccess:[
+        {id:'8101',goodsId:'9101',key:'spu:8101',expiresAt:new Date(Date.now()+86400000).toISOString()},
+        {id:'8102',goodsId:'9102',key:'spu:8102',expiresAt:new Date(Date.now()+86400000).toISOString()}
+      ]
+    };
+    window.chrome={runtime:{id:'apply-protected',sendMessage:async message=>{
+      if(message.type==='WB_SLEEP')return {ok:true};
+      if(message.type==='TRAFFIC_FETCH_WORKBENCH_PLAN')return {ok:true,mallId:'1',plan:{mallId:'1',summary:{enrolledSpus:2,readySpus:2,partialSpus:0},sources:{activities:{captured:new Date().toISOString()}},products:{
+        8101:{activityStatus:'enrolled',allActiveSkusEnrolled:true,activityNames:['测试活动'],skus:[{skuId:'1',specification:'默认',enrolledActivityPriceCents:2000}]},
+        8102:{activityStatus:'enrolled',allActiveSkusEnrolled:true,activityNames:['测试活动'],skus:[{skuId:'2',specification:'默认',enrolledActivityPriceCents:2000}]}
+      }}};
+      if(message.trafficLock==='acquire')return {ok:true,mallId:'1'};
+      if(message.trafficLock==='release'||message.trafficLock==='heartbeat')return {ok:true};
+      if(message.type==='WORKBENCH_AUTO_STATUS')return {ok:true,enabled:false};
+      if(message.type==='WORKBENCH_AUTO_ENABLE')return {ok:true,enabled:false};
+      return {ok:true};},onMessage:{addListener(){}}},storage:{local:{
+        get:async keys=>{const out={};for(const k of Array.isArray(keys)?keys:[keys])out[k]=structuredClone(window.__store[k]);return out;},
+        set:async patch=>{Object.assign(window.__store,structuredClone(patch));}
+      },session:{get:async()=>({}),set:async()=>{},remove:async()=>{}}}};`});
+    await page.addScriptTag({content:rulesSource});
+    await page.addScriptTag({content:adapterSource});
+    await page.addScriptTag({content:scanSource});
+    await page.evaluate(() => {
+      const D = TrafficDOM;
+      D.pauseUpdater = async () => false; D.restoreUpdater = async () => {};
+      D.refreshIdentities = async () => {}; D.loading = () => false; D.serverProblem = () => '';
+      D.revealRows = async () => {}; D.scrollArea = () => null;
+      D.pageInfo = () => ({current:1, total:2, pageSize:10, last:true, expected:2, next:null});
+      D.firstPage = () => {};
+    });
+    await page.addScriptTag({content:runnerSource});
+    await page.waitForFunction(() => document.querySelector('[data-traffic-assistant]')?.shadowRoot?.getElementById('clearProtection'));
+    await page.evaluate(() => document.querySelector('[data-traffic-assistant]').shadowRoot.getElementById('start').click());
+    await page.waitForFunction(() => /均在本机14天开启保护内已跳过/.test(document.querySelector('[data-traffic-assistant]')?.shadowRoot?.getElementById('status')?.textContent || ''), null, {timeout:10000});
+    await page.waitForFunction(() => !globalThis.__temuTrafficAssistant.state.starting, null, {timeout:5000});
+    const afterApply = await page.evaluate(() => {
+      const root = document.querySelector('[data-traffic-assistant]').shadowRoot;
+      return {
+        status: root.getElementById('status').textContent,
+        logs: globalThis.__temuTrafficAssistant.state.logs.map(x => x.message).join('\n'),
+        count: root.getElementById('protectionCount').textContent,
+        clearDisabled: root.getElementById('clearProtection').disabled
+      };
+    });
+    assert.match(afterApply.status, /符合2件均在本机14天开启保护内已跳过/);
+    assert.match(afterApply.logs, /清除14天保护/);
+    assert.equal(afterApply.count, '2');
+    assert.equal(afterApply.clearDisabled, false);
+    await page.evaluate(() => document.querySelector('[data-traffic-assistant]').shadowRoot.getElementById('clearProtection').click());
+    await page.waitForFunction(() => document.querySelector('[data-traffic-assistant]')?.shadowRoot?.getElementById('protectionCount')?.textContent === '0');
+    assert.deepEqual(await page.evaluate(() => window.__store.trafficConfirmedSuccess), []);
+  } finally { await browser.close(); }
 });
 
 

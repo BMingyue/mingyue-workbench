@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const version = '2.1.2';
+  const version = '2.1.3';
   const STOP_SCAN_LIMIT = 100;
   if (globalThis.__temuTrafficAssistant?.version === version) { globalThis.__temuTrafficAssistant.show(); return; }
   if (globalThis.__temuTrafficAssistant?.state.running || globalThis.__temuTrafficAssistant?.state.starting) return;
@@ -57,6 +57,7 @@
       #wrap #startActions>.row{display:flex;gap:8px}
       #wrap #startActions>.row>*{flex:1;min-width:0}
       #wrap .stopAction{width:100%;border-color:var(--my-red,#ad4c37)!important;color:var(--my-red,#ad4c37)!important;background:var(--my-field,transparent)}
+      #wrap .protectionTools{align-items:center;gap:8px;margin-top:6px}#wrap .protectionTools .hint{flex:1;margin:0}#wrap .protectionTools button{flex:0 0 auto;white-space:nowrap}
       #wrap .stopHint{margin:0;color:var(--my-muted);line-height:1.4}
       #wrap .actionDock button{min-height:36px;font-size:13px!important}
       #wrap .footer{padding:7px 4px 0;border:0;color:var(--my-muted)!important;font-size:11px;
@@ -81,7 +82,7 @@
       <div id="progress" class="progress"></div><div class="body">
         <span class="badge">工作台联动 · 持续 14 天 · <span id="markupLabel">活动价加价</span></span>
         <section class="status" aria-label="工作台联动状态"><strong>工作台联动状态</strong><p id="planStatus" role="status">正在读取同店活动价计划…</p>
-        <button id="refreshPlan" class="tiny" type="button">刷新工作台规则</button></section>
+        <button id="refreshPlan" class="tiny" type="button">刷新工作台规则</button><div class="row protectionTools"><span class="hint">14天开启保护：<b id="protectionCount">0</b> 件</span><button id="clearProtection" class="tiny" type="button">清除14天保护</button></div></section>
         <div id="prefillStatus" class="status hidden" role="status" style="border:1px solid #b7d1bc;background:#eef4e9"></div>
         <fieldset id="settings" style="border:0;padding:0;margin:0">
         <label class="label" for="markupYuan">活动价加价（元，默认 1）</label><input id="markupYuan" type="number" min="0" max="1000" step="0.01" required>
@@ -99,7 +100,7 @@
     </div></div><div id="workerStatus" class="hidden" role="status"></div>`;
   document.documentElement.append(host);
   const $ = id => shadow.getElementById(id);
-  const state = {worker, ready: false, running: false, paused: false, stop: false, committed: false, step: '', lastError: null, logs: [], records: [], successful: new Set(), counts: {read: 0, seen: 0, matched: 0, success: 0, failed: 0, unknown: 0}};
+  const state = {worker, ready: false, running: false, paused: false, stop: false, committed: false, step: '', lastError: null, logs: [], records: [], successful: new Set(), successfulSpus: new Set(), counts: {read: 0, seen: 0, matched: 0, success: 0, failed: 0, unknown: 0, protectedSkipped: 0}};
   let loadedConfig = R.validate(R.defaults);
   let activeConfig, runId, heartbeat, persistQueue = Promise.resolve();
   let planRequest = 0, prefilledSpus, prefilledMall, prefillFailed = false;
@@ -107,7 +108,25 @@
     if (state.worker) { $('workerStatus').textContent = '并发窗口 #' + (state.workerNumber || workerId) + ' · ' + message; return; }
     $('status').textContent = message; $('expand').textContent = '↗ ' + message.slice(0, 25);
   }
-  function refreshCounts() { for (const [key, value] of Object.entries(state.counts)) $(key).textContent = value; }
+  function refreshCounts() { for (const [key, value] of Object.entries(state.counts)) { const node = $(key); if (node) node.textContent = value; } }
+  async function refreshProtectionCount(items) {
+    const source = items || (await chrome.storage.local.get(['trafficConfirmedSuccess'])).trafficConfirmedSuccess || [];
+    const count = source.filter(item => Date.parse(item.expiresAt) > Date.now()).length;
+    const countNode = $('protectionCount');
+    if (countNode) countNode.textContent = count;
+    const button = $('clearProtection');
+    if (button) button.disabled = state.running || state.starting || state.prefilling || state.resolvingPending || state.resolvingProtection || count === 0;
+    return count;
+  }
+  async function clearConfirmedProtection(product) {
+    const saved = await chrome.storage.local.get(['trafficConfirmedSuccess']);
+    const before = Array.isArray(saved.trafficConfirmedSuccess) ? saved.trafficConfirmedSuccess : [];
+    const filtered = before.filter(item => item.id !== product.id && item.key !== product.key);
+    if (filtered.length !== before.length) await chrome.storage.local.set({trafficConfirmedSuccess: filtered});
+    state.successful?.delete(product.key);
+    state.successfulSpus?.delete(product.id);
+    await refreshProtectionCount(filtered);
+  }
   function log(message, kind = 'info', id = '') {
     if (state.worker) return;
     state.logs.push({time: new Date().toISOString(), message, kind, id});
@@ -387,8 +406,13 @@
     }
   }
   async function applyOne(product) {
-    if (state.attempted.has(product.id) || state.successful.has(product.key) || state.successfulSpus.has(product.id)) {
-      await record(product,'skipped','SPU 已在本轮处理或有14天成功保护');
+    if (state.attempted.has(product.id)) {
+      await record(product,'skipped','SPU 已在本轮去重');
+      return;
+    }
+    if (state.successful.has(product.key) || state.successfulSpus.has(product.id)) {
+      state.counts.protectedSkipped++;
+      await record(product,'skipped','SPU 命中本机14天开启保护，已跳过');
       return;
     }
     if (state.attempted.size) await settle();
@@ -626,6 +650,10 @@
       recorded = true;
       const response = await record(product, result, reason, [], true, result);
       log(reason, result === 'success' ? 'success' : result === 'skipped' ? 'info' : 'failed', product.id);
+      if (!state.worker && typeof clearConfirmedProtection === 'function' &&
+          (result === 'success' || (result === 'skipped' && /已停止|未开启流量加速|无需停止|已结束/.test(String(reason))))) {
+        await clearConfirmedProtection(product);
+      }
       if (state.worker && response?.continueRun === false) {
         state.stop = true;
         throw Object.assign(new Error('并发协调器已停止派发'), {reported:true});
@@ -950,8 +978,8 @@
       state.attempted = new Set();
       await chrome.storage.local.set({trafficConfig: settings});
       state.running = true; host.dataset.trafficRunning = 'true'; state.stop = false; state.paused = false; state.committed = false;
-      state.logs = []; state.records = []; state.coverage = []; state.scanScope = null; state.lastError = null; state.step = ''; state.counts = {read: 0, seen: 0, matched: 0, success: 0, failed: 0, unknown: 0}; refreshCounts();
-      $('settings').disabled = true; $('startActions').classList.add('hidden'); $('runActions').classList.remove('hidden'); $('progress').classList.add('running'); $('pause').textContent = '暂停';
+      state.logs = []; state.records = []; state.coverage = []; state.scanScope = null; state.lastError = null; state.step = ''; state.counts = {read: 0, seen: 0, matched: 0, success: 0, failed: 0, unknown: 0, protectedSkipped: 0}; refreshCounts();
+      $('settings').disabled = true; if ($('clearProtection')) $('clearProtection').disabled = true; $('startActions').classList.add('hidden'); $('runActions').classList.remove('hidden'); $('progress').classList.add('running'); $('pause').textContent = '暂停';
       $('miniPause').textContent = '暂停'; $('miniActions').classList.remove('hidden');
       $('workerSummary').classList.add('hidden'); $('workerSummary').textContent = '';
       if (mode === 'apply' || mode === 'stop') { host.dataset.operating = 'true'; $('wrap').classList.add('collapsed'); }
@@ -971,6 +999,7 @@
         state.coverage.push(coverage);
         state.counts.read += coverage.uniqueAdded; state.counts.matched += coverage.matched; refreshCounts();
         state.page = page.current;
+        const pageProtectedSkippedBefore = state.counts.protectedSkipped;
         for (const [index,item] of items.entries()) {
           if (!collectCandidates) state.counts.seen++;
           if (!item.matched) {
@@ -980,8 +1009,11 @@
           }
           if (mode === 'scan') { await record(item,'candidate',item.reason,[],false); continue; }
           if (collectCandidates) {
-            if (state.successful.has(item.key) || state.successfulSpus.has(item.id) || candidateSpus.has(item.id)) {
-              await record(item,'skipped',mode === 'stop' ? 'SPU 已在本轮去重' : 'SPU 已在本轮去重或有14天成功保护',[],false);
+            if (state.successful.has(item.key) || state.successfulSpus.has(item.id)) {
+              state.counts.protectedSkipped++;
+              await record(item,'skipped',mode === 'stop' ? 'SPU 已在本轮去重' : 'SPU 命中本机14天开启保护，已跳过',[],false);
+            } else if (candidateSpus.has(item.id)) {
+              await record(item,'skipped','SPU 已在本轮去重',[],false);
             } else {
               candidates.push(item); candidateSpus.add(item.id);
             }
@@ -993,6 +1025,8 @@
         }
         refreshCounts();
         log('第' + page.current + '页读取' + coverage.scanned + '/' + coverage.expected + '条，新增' + coverage.uniqueAdded + '件，跨页重复' + coverage.duplicate + '件，新增符合' + coverage.matched + '件');
+        const pageProtectedSkipped = state.counts.protectedSkipped - pageProtectedSkippedBefore;
+        if (pageProtectedSkipped > 0) log('第' + page.current + '页有 ' + pageProtectedSkipped + ' 件命中本机14天开启保护已跳过（若已关闭加速需重开，请先点「清除14天保护」）', 'info');
         setStatus('第' + page.current + '页 · 已读取' + state.counts.read + '/' + page.total + '件，符合' + state.counts.matched + '件，已处理' + state.counts.seen + '件');
         await persist();
       }});
@@ -1005,7 +1039,16 @@
           else await applySingleCandidates(candidates);
         }
       }
-      setStatus((mode === 'scan' ? '扫描完成' : '处理完成') + ' · 读取' + state.counts.read + '件，符合' + state.counts.matched + '件，已处理' + state.counts.seen + '件，成功' + state.counts.success + '件，失败' + state.counts.failed + '件，待核实' + state.counts.unknown + '件');
+      const completion = (mode === 'scan' ? '扫描完成' : '处理完成') + ' · 读取' + state.counts.read + '件，符合' + state.counts.matched + '件，已处理' + state.counts.seen + '件，成功' + state.counts.success + '件，失败' + state.counts.failed + '件，待核实' + state.counts.unknown + '件';
+      if (mode === 'apply' && state.counts.protectedSkipped > 0) {
+        const protectionHint = '（另有 ' + state.counts.protectedSkipped + ' 件因14天开启保护已跳过）';
+        const allMatchedProtected = state.counts.matched > 0 && state.counts.seen === 0 && candidates.length === 0;
+        const message = allMatchedProtected ? '处理完成 · 符合' + state.counts.matched + '件均在本机14天开启保护内已跳过（如已关闭加速需重开，请先点「清除14天保护」再点一键开启）' : completion + protectionHint;
+        setStatus(message);
+        log(allMatchedProtected ? message : '本轮有 ' + state.counts.protectedSkipped + ' 件命中本机14天开启保护已跳过，请先点「清除14天保护」再点一键开启', 'info');
+      } else {
+        setStatus(completion);
+      }
     } catch (error) {
       if (error.partial) state.coverage = error.partial.pages;
       if (state.running) state.lastError = {...(state.lastError || {}), step:state.step || '准备扫描',
@@ -1023,6 +1066,7 @@
       $('miniActions').classList.add('hidden');
       if (mode === 'apply' || mode === 'stop') $('wrap').classList.remove('collapsed');
       try { if (mode !== 'stop') await pendingNotice(); } finally { state.starting = false; }
+      if (typeof refreshProtectionCount === 'function') await refreshProtectionCount();
     }
   }
   async function pendingNotice() {
@@ -1051,7 +1095,8 @@
         setStatus('已人工核实 SPU ' + current.id + (success ? ' 开启成功' : ' 未开启') + ' · 任务保持停止');
         log(item.reason,success ? 'success' : 'info',current.id);
         await persist(); $('errors').textContent = '';
-        await pendingNotice();
+     await pendingNotice();
+     await refreshProtectionCount();
       } finally {
         state.resolvingPending = false;
         for (const button of box.querySelectorAll('button')) button.disabled = false;
@@ -1089,11 +1134,33 @@
     return true;
   });
   globalThis.TrafficRecordsTransfer?.mount(shadow,state,async patch=>{
-    for(const item of patch.trafficConfirmedSuccess||[])if(Date.parse(item.expiresAt)>Date.now())state.successful.add(item.key);
+    for(const item of patch.trafficConfirmedSuccess||[])if(Date.parse(item.expiresAt)>Date.now()){state.successful.add(item.key);state.successfulSpus.add(item.id);}
     if(patch.trafficConfig)populate(patch.trafficConfig);
     if(patch.trafficLastRun){const saved=patch.trafficLastRun;state.records=saved.records||[];state.logs=saved.logs||[];state.counts={...state.counts,...saved.counts};state.coverage=saved.coverage||[];state.scanScope=saved.scanScope||null;runId=saved.runId;activeConfig=saved.config?R.validate(saved.config):loadedConfig;refreshCounts();setStatus('已导入历史记录 · 任务未运行');}
-    await pendingNotice();
+     await pendingNotice();
+     await refreshProtectionCount(patch.trafficConfirmedSuccess || []);
   });
+  $('clearProtection').onclick = async () => {
+    if (state.running || state.starting || state.prefilling || state.resolvingPending || state.resolvingProtection) return;
+    state.resolvingProtection = true;
+    await refreshProtectionCount();
+    try {
+      const saved = await chrome.storage.local.get(['trafficConfirmedSuccess']);
+      const before = Array.isArray(saved.trafficConfirmedSuccess) ? saved.trafficConfirmedSuccess : [];
+      const count = before.filter(item => Date.parse(item.expiresAt) > Date.now()).length;
+      await chrome.storage.local.set({trafficConfirmedSuccess: []});
+      state.successful.clear(); state.successfulSpus.clear();
+      const message = count ? '已清除 ' + count + ' 条本机14天开启保护记录，现在可直接点「一键开启」重新开启' : '当前没有本机14天开启保护记录';
+      await refreshProtectionCount([]);
+      log(message, 'info'); setStatus(message);
+    } catch (error) {
+      $('errors').textContent = error.message;
+      setStatus('清除14天保护失败 · ' + error.message);
+    } finally {
+      state.resolvingProtection = false;
+      await refreshProtectionCount();
+    }
+  };
   $('start').onclick = () => run('apply'); $('scan').onclick = () => run('scan'); $('batchStop').onclick = () => run('stop');
   const forwardControl = action => {
     if (state.parallel) trafficMessage('TRAFFIC_PARALLEL_CONTROL',{action}).catch(error => { $('errors').textContent = error.message; });
@@ -1184,7 +1251,7 @@
   $('start').disabled = true; $('scan').disabled = true; $('batchStop').disabled = true;
   const panelReady = chrome.storage.local.get(['trafficConfig', 'trafficLastRun', 'trafficConfirmedSuccess']).then(async data => {
     if (data.trafficConfig) { try { populate(data.trafficConfig); } catch {} }
-    for (const item of data.trafficConfirmedSuccess || []) if (Date.parse(item.expiresAt) > Date.now()) state.successful.add(item.key);
+    for (const item of data.trafficConfirmedSuccess || []) if (Date.parse(item.expiresAt) > Date.now()) { state.successful.add(item.key); state.successfulSpus.add(item.id); }
     if (data.trafficLastRun?.records) {
       state.records = data.trafficLastRun.records; state.logs = data.trafficLastRun.logs || [];
       state.counts = {...state.counts, ...data.trafficLastRun.counts};
@@ -1202,7 +1269,8 @@
       log('已恢复上一次处理记录；刷新页面后任务不会自动继续');
       if (data.trafficLastRun.status) setStatus('上次记录（任务未运行） · ' + data.trafficLastRun.status);
     }
-    await pendingNotice();
+     await pendingNotice();
+     await refreshProtectionCount(data.trafficConfirmedSuccess || []);
     if (!shadow.getElementById('pending') && /当前页码识别结果不是唯一.*0处/.test(data.trafficLastRun?.status || '')) {
       try { const current=D.pageInfo(); setStatus('分页已就绪 · 共'+current.total+'条，每页'+current.pageSize+'条'+(current.single?'，单页无需翻页':'')+'；任务未运行，请按需启动'); log('已恢复分页识别；旧停止记录保留，没有自动继续报名'); } catch {}
     }

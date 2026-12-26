@@ -419,6 +419,12 @@
       worker.assigned.delete(candidate.key);
       const stopResult = ['success', 'skipped'].includes(reported) ? reported : 'failed';
       addRecord(run, worker, candidate, stopResult, reason || (stopResult === 'success' ? '关闭成功' : '异常跳过'), message.record?.prices || []);
+       if (stopResult === 'success' || (stopResult === 'skipped' && /已停止|未开启|无需关闭|无需停止/.test(reason))) {
+         const saved = await chrome.storage.local.get(['trafficConfirmedSuccess']);
+         const before = Array.isArray(saved.trafficConfirmedSuccess) ? saved.trafficConfirmedSuccess : [];
+         const filtered = before.filter(item => item.id !== candidate.id && item.key !== candidate.key);
+         if (filtered.length !== before.length) await chrome.storage.local.set({trafficConfirmedSuccess: filtered});
+       }
       if (message.cleanupFailed === true) {
         for (const [key, pending] of worker.assigned) {
           addRecord(run, worker, pending, 'skipped', '并发窗口清理失败，剩余商品已跳过');
