@@ -1,6 +1,7 @@
 (function () {
   'use strict';
-  const version = '2.1.0';
+  const version = '2.1.1';
+  const STOP_SCAN_LIMIT = 100;
   if (globalThis.__temuTrafficAssistant?.version === version) { globalThis.__temuTrafficAssistant.show(); return; }
   if (globalThis.__temuTrafficAssistant?.state.running || globalThis.__temuTrafficAssistant?.state.starting) return;
   document.querySelectorAll('[data-traffic-assistant]').forEach(el => el.remove());
@@ -91,7 +92,7 @@
         <div id="status" class="status">就绪 · 建议先仅扫描，核对匹配范围。</div><div id="workerSummary" class="hint hidden"></div><div class="sectionTitle">处理记录</div><div class="logs" id="logs"><div class="log">尚未运行</div></div><div class="row"><button id="exportResults" class="tiny">导出结果CSV</button><button id="diagnose" class="tiny">导出页面诊断</button></div>
       </div>
       <div class="actionDock">
-        <div class="row" id="startActions"><div class="row"><button id="scan">只读扫描</button><button class="primary" id="start">一键开启</button></div><button id="batchStop" class="danger stopAction">批量关闭当前筛选加速器</button><div class="hint stopHint">直接作用于当前筛选列表，不依赖工作台规则，遇到问题会自动跳过。</div></div>
+        <div class="row" id="startActions"><div class="row"><button id="scan">只读扫描</button><button class="primary" id="start">一键开启</button></div><button id="batchStop" class="danger stopAction">批量关闭当前筛选加速器</button><div class="hint stopHint">从当前页起每次最多扫描 100 件，不依赖工作台规则，遇到问题自动跳过。</div></div>
         <div class="row hidden" id="runActions"><button id="pause">暂停</button><button id="stop" class="danger">停止</button></div>
         <div class="footer">美国站 · 记录保存在本机 · 拖动右下角调整大小</div>
       </div>
@@ -422,7 +423,7 @@
     for (const product of D.products()) await stopVisible(product);
     if (remaining.size) {
       await globalThis.TrafficScanOnly.run(activeConfig, {
-        mode:'stop', gate, allowCompletedRemoval:true, stopWhen:() => remaining.size === 0,
+        mode:'stop', gate, allowCompletedRemoval:true, startFromFirstPage:true, stopWhen:() => remaining.size === 0,
         onPage:async ({page,products}) => {
           state.page = page.current;
           for (const product of products) await stopVisible(product);
@@ -924,12 +925,12 @@
         try { const result = await chrome.runtime.sendMessage({trafficLock: 'heartbeat', runId}); if (!result?.ok) { state.stop = true; log('运行锁失效，任务停止', 'failed'); } }
         catch { state.stop = true; }
       }, 15000);
-      log(mode === 'scan' ? '仅扫描开始，不打开商品窗口' : mode === 'stop' ? '批量关闭开始 · 直接处理当前筛选列表' : '批量开启开始 · 生效活动价 + ¥' + R.money(activeConfig.markupCents) + ' · 持续14天');
+      log(mode === 'scan' ? '仅扫描开始，不打开商品窗口' : mode === 'stop' ? '批量关闭开始 · 从当前页起每次最多扫描 ' + STOP_SCAN_LIMIT + ' 件' : '批量开启开始 · 生效活动价 + ¥' + R.money(activeConfig.markupCents) + ' · 持续14天');
       const collectCandidates = (mode === 'apply' || mode === 'stop') && activeConfig.concurrency >= 2;
       const candidates = [], candidateSpus = new Set();
-      const summary = await globalThis.TrafficScanOnly.run(activeConfig, {gate,mode,prefilledSpus:mode === 'stop' ? undefined : prefilledSpus,allowCompletedRemoval:mode==='stop'||mode==='apply'&&!collectCandidates,completedCount:()=>state.counts.success + state.isolatedTimeouts,
+      const summary = await globalThis.TrafficScanOnly.run(activeConfig, {gate,mode,maxItems:mode === 'stop' ? STOP_SCAN_LIMIT : 0,prefilledSpus:mode === 'stop' ? undefined : prefilledSpus,allowCompletedRemoval:mode==='stop'||mode==='apply'&&!collectCandidates,completedCount:()=>state.counts.success + state.isolatedTimeouts,
         onLoading: ({message}) => { state.step=message;setStatus(message+' · 等待页面，无额外请求'); },
-        onScope: scope => { state.scanScope = scope; log('本轮范围：共' + scope.total + '条，每页' + scope.pageSize + '条，预计' + scope.pageCount + '页；末页' + scope.lastPageExpected + '条'); },
+        onScope: scope => { state.scanScope = scope; log(mode === 'stop' ? '本轮范围：页面共' + scope.total + '条，从第' + (scope.startPage || 1) + '页起最多扫描' + STOP_SCAN_LIMIT + '件（每页' + scope.pageSize + '条）' : '本轮范围：共' + scope.total + '条，每页' + scope.pageSize + '条，预计' + scope.pageCount + '页；末页' + scope.lastPageExpected + '条'); },
         onProgress: ({page, expected, observed, percent}) => { state.step = '读取第' + page + '页'; setStatus('正在读取第' + page + '页 · 已识别' + observed + '/' + expected + '条' + (percent === undefined ? '' : ' · 滚动' + percent + '%')); },
         onWait: ({seconds}) => { if (seconds) setStatus('等待' + seconds + '秒后翻页 · 可暂停或停止'); }, onPage: async ({page, products, items, coverage}) => {
         state.coverage.push(coverage);
@@ -961,7 +962,7 @@
         await persist();
       }});
       state.coverage = summary.pages;
-      log('已扫描至最后一页');
+      log(mode === 'stop' && state.counts.read >= STOP_SCAN_LIMIT ? '本批已扫描满 ' + STOP_SCAN_LIMIT + ' 件，进入关闭处理' : '已扫描至最后一页');
       if (collectCandidates && candidates.length) {
         await gate();
         if (candidates.length === 1 || !await runParallel(candidates)) {

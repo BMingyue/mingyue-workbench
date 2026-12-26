@@ -3,6 +3,7 @@
  const D=root.TrafficDOM,R=root.TrafficRules;
  async function collect(config,options){
   const saved=R.validate(config),started=new Date().toISOString(),stopMode=options.mode==='stop',mutable=options.allowCompletedRemoval===true||stopMode;
+  const maxItems=stopMode&&Number.isInteger(options.maxItems)&&options.maxItems>0?options.maxItems:0;
   if(!stopMode&&!saved.plan?.products)throw Error('工作台活动价计划尚未加载');
   const sleep=ms=>D.sleep(ms,options.allowHidden===true);
   const check=options.gate||(async()=>{if(!D.allowedPage())throw Error('已离开流量分析页面')});
@@ -64,33 +65,36 @@
   }
   try{
    const pageCount=Math.ceil(total/size);
-   await options.onScope?.({total,pageSize:size,pageCount,lastPageExpected:total===0?0:total-(pageCount-1)*size});
+   await options.onScope?.({total,pageSize:size,pageCount,lastPageExpected:total===0?0:total-(pageCount-1)*size,maxItems,startPage:stopMode&&!options.startFromFirstPage?initial.current:1});
    if(total===0)return summary(true);
-   if(pageCount>saved.maxPages)throw Error('网站页数超过扫描页数上限');
-   if(initial.current!==1){await pageWait();D.firstPage()}
-   let number=1,allowSame=false,iterations=0;
+   if(!maxItems&&pageCount>saved.maxPages)throw Error('网站页数超过扫描页数上限');
+   const startPage=stopMode&&!options.startFromFirstPage?initial.current:1;
+   if(initial.current!==startPage){await pageWait();D.firstPage()}
+   let number=startPage,allowSame=false,iterations=0;
    while(iterations++<saved.maxPages){
     const result=await ready(number,allowSame);
-    if(result.redirect){number=result.redirect;allowSame=true;continue}
+    if(result.redirect){if(stopMode&&result.redirect<startPage)return summary(true);number=result.redirect;allowSame=true;continue}
     const{info,products,signature}=result;previousPage=signature;rowCount+=products.length;
     if(options.prefilledSpus&&products.some(product=>!options.prefilledSpus.has(product.id)))throw Error('当前结果包含工作台查询范围外的 SPU，已停止，请重新带入查询');
     const fresh=products.filter(product=>!seen.has(product.key));
-    const freshItems=fresh.map(product=>{const match=stopMode?R.matchStopProduct(product):R.matchProduct(product,saved);return{id:product.id,goodsId:product.goodsId,key:product.key,title:product.title,category:product.category,tags:product.tags,hidden:product.hidden,opportunity:product.opportunity,canStop:product.canStop,matched:match.ok,reason:match.reason,page:number,pass:1}});
-    fresh.forEach(product=>seen.add(product.key));items.push(...freshItems);
-    const coverage={pass:1,page:number,pageSize:size,expected:info.expected,scanned:products.length,uniqueAdded:fresh.length,uniqueTotal:seen.size,duplicate:products.length-fresh.length,matched:freshItems.filter(item=>item.matched).length};pages.push(coverage);
-    await options.onPage?.({page:info,products:fresh,items:freshItems,coverage});
+    const limited=maxItems>0?fresh.slice(0,Math.max(0,maxItems-seen.size)):fresh;
+    const freshItems=limited.map(product=>{const match=stopMode?R.matchStopProduct(product):R.matchProduct(product,saved);return{id:product.id,goodsId:product.goodsId,key:product.key,title:product.title,category:product.category,tags:product.tags,hidden:product.hidden,opportunity:product.opportunity,canStop:product.canStop,matched:match.ok,reason:match.reason,page:number,pass:1}});
+    limited.forEach(product=>seen.add(product.key));items.push(...freshItems);
+    const coverage={pass:1,page:number,pageSize:size,expected:info.expected,scanned:products.length,uniqueAdded:limited.length,uniqueTotal:seen.size,duplicate:products.length-fresh.length,matched:freshItems.filter(item=>item.matched).length};pages.push(coverage);
+    await options.onPage?.({page:info,products:limited,items:freshItems,coverage});
     await gate();
     if(options.stopWhen?.())return summary(false);
+    if(maxItems>0&&seen.size>=maxItems)return summary(true);
     // All original items have been read and processed. Own successful removals may
     // temporarily destroy the footer; no additional page is needed in this case.
     if(seen.size>=total)return summary(true);
     const after=validate(await waitInfo('等待处理后的商品分页加载'));
-    if(stopMode&&after.total===0)return summary(true);
+    if(stopMode&&(after.total===0||after.current<startPage))return summary(true);
     if(mutable&&after.total<info.total){
      await options.onLoading?.({message:'本轮成功后列表剩余'+after.total+'条，继续核对当前页补入的商品'});
      number=after.current;allowSame=true;continue;
     }
-    if(number>=Math.max(1,Math.ceil(after.total/size))){if(!after.last)throw Error('末页状态异常，页数可能改变');if(stopMode&&seen.size>=after.total)return summary(true);break}
+    if(number>=Math.max(1,Math.ceil(after.total/size))){if(!after.last)throw Error('末页状态异常，页数可能改变');if(stopMode)return summary(true);break}
     await pageWait();
     const next=validate(await waitInfo('等待下一页按钮就绪'));
     if(mutable&&next.total<after.total){number=next.current;allowSame=true;continue}

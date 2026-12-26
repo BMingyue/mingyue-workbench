@@ -126,7 +126,7 @@ test('failure toast and bounded timeout become per-item skips while the next ite
 });
 
 test('runner keeps the existing apply extraction boundaries and contains stop UI, CSV, and safety branches', () => {
-  for (const marker of ['version = \'2.1.0\'', 'id="batchStop"', 'async function cleanupStop', 'async function stopProduct', 'taskKind:state.mode', '关闭成功', 'temu-批量关闭加速结果-']) {
+  for (const marker of ['version = \'2.1.1\'', 'STOP_SCAN_LIMIT = 100', 'id="batchStop"', 'async function cleanupStop', 'async function stopProduct', 'taskKind:state.mode', '关闭成功', 'temu-批量关闭加速结果-']) {
     assert.ok(runnerSource.includes(marker), marker);
   }
   const boundaries = [
@@ -147,7 +147,7 @@ test('background stop protocol accepts a task without a plan and does not apply 
 
 test('static and shrinking list pagination keep stop-specific de-duplication and continue after removals', () => {
   assert.match(scanSource, /stopMode=options\.mode==='stop'/);
-  assert.match(scanSource, /if\(stopMode&&after\.total===0\)return summary\(true\)/);
+  assert.match(scanSource, /if\(stopMode&&\(after\.total===0\|\|after\.current<startPage\)\)return summary\(true\)/);
   assert.match(scanSource, /if\(mutable&&after\.total<info\.total\)/);
   assert.match(scanSource, /seen\.add\(product\.key\)/);
 });
@@ -526,6 +526,84 @@ test('real Chromium halts batch stop immediately when the shop cookie changes mi
     assert.deepEqual(result.clicked, ['4001']);
     assert.match(result.status, /当前店铺已变化/);
   } finally { await browser.close(); }
+});
+
+test('stop scan caps at 100 items on a 156-item page-100 list without flipping to page 2', async () => {
+  const page1 = Array.from({length: 100}, (_, index) => ({
+    id: String(100001 + index), goodsId: String(200001 + index), key: String(200001 + index),
+    title: '商品' + index, category: '类目', tags: [], canStop: index !== 99
+  }));
+  let nextClicks = 0, firstPageCalls = 0;
+  const context = vm.createContext({document:{visibilityState:'visible'}, Date, setTimeout, clearTimeout});
+  vm.runInContext(rulesSource, context);
+  const nextBtn = {kind:'next'};
+  context.TrafficDOM = {
+    sleep: async () => {}, allowedPage: () => true, serverProblem: () => '', pauseUpdater: async () => true,
+    restoreUpdater: async () => {}, loading: () => false, revealRows: async () => {}, refreshIdentities: async () => {},
+    firstPage: () => { firstPageCalls++; }, click: el => { if (el === nextBtn) nextClicks++; },
+    pageInfo: () => ({current:1, total:156, pageSize:100, last:false, expected:100, next:nextBtn}),
+    products: () => page1
+  };
+  vm.runInContext(scanSource, context);
+  const pagesSeen = [];
+  const summary = await context.TrafficScanOnly.run({mode:'stop', maxPages:10, timeoutMs:500, scanPageDelayMs:0}, {
+    mode:'stop', maxItems:100, allowCompletedRemoval:true, gate: async () => {},
+    onPage: async ({items}) => pagesSeen.push(items.length)
+  });
+  assert.equal(summary.complete, true);
+  assert.equal(summary.scanned, 100);
+  assert.equal(summary.matched, 99);
+  assert.deepEqual(pagesSeen, [100]);
+  assert.equal(nextClicks, 0);
+  assert.equal(firstPageCalls, 0);
+});
+
+test('stop scan caps multi-page lists at 100 items, starts from current page, and tolerates live-sort duplicates', async () => {
+  // Part A: 150 items across pageSize=40 -> stops after 40 + 40 + 20 = 100 without touching page 4
+  const makeBatch = (start, count) => Array.from({length: count}, (_, i) => ({
+    id: String(start + i), goodsId: String(500000 + start + i), key: String(500000 + start + i),
+    title: 'item', category: 'cat', tags: [], canStop: true
+  }));
+  const pagesA = {1: makeBatch(1, 40), 2: makeBatch(41, 40), 3: makeBatch(81, 40), 4: makeBatch(121, 30)};
+  let currentA = 1;
+  const ctxA = vm.createContext({document:{visibilityState:'visible'}, Date, setTimeout, clearTimeout});
+  vm.runInContext(rulesSource, ctxA);
+  const nextA = {kind:'next'};
+  ctxA.TrafficDOM = {
+    sleep: async () => {}, allowedPage: () => true, serverProblem: () => '', pauseUpdater: async () => true,
+    restoreUpdater: async () => {}, loading: () => false, revealRows: async () => {}, refreshIdentities: async () => {},
+    firstPage: () => { currentA = 1; }, click: el => { if (el === nextA) currentA++; },
+    pageInfo: () => ({current:currentA, total:150, pageSize:40, last:currentA === 4, expected:pagesA[currentA].length, next:currentA < 4 ? nextA : null}),
+    products: () => pagesA[currentA]
+  };
+  vm.runInContext(scanSource, ctxA);
+  const summaryA = await ctxA.TrafficScanOnly.run({mode:'stop', maxPages:10, timeoutMs:500, scanPageDelayMs:0}, {
+    mode:'stop', maxItems:100, allowCompletedRemoval:true, gate: async () => {}
+  });
+  assert.equal(summaryA.complete, true);
+  assert.equal(summaryA.scanned, 100);
+  assert.equal(summaryA.items.length, 100);
+  assert.equal(currentA, 3);
+
+  // Part B: start from page 2 on a 156-item list with 42 live-sort duplicates -> no jump to page 1, no coverage error!
+  let currentB = 2, jumpedToFirst = false;
+  const page2WithDupes = makeBatch(101, 56);
+  const ctxB = vm.createContext({document:{visibilityState:'visible'}, Date, setTimeout, clearTimeout});
+  vm.runInContext(rulesSource, ctxB);
+  ctxB.TrafficDOM = {
+    sleep: async () => {}, allowedPage: () => true, serverProblem: () => '', pauseUpdater: async () => true,
+    restoreUpdater: async () => {}, loading: () => false, revealRows: async () => {}, refreshIdentities: async () => {},
+    firstPage: () => { jumpedToFirst = true; currentB = 1; }, click: () => {},
+    pageInfo: () => ({current:currentB, total:156, pageSize:100, last:true, expected:56, next:null}),
+    products: () => page2WithDupes
+  };
+  vm.runInContext(scanSource, ctxB);
+  const summaryB = await ctxB.TrafficScanOnly.run({mode:'stop', maxPages:10, timeoutMs:500, scanPageDelayMs:0}, {
+    mode:'stop', maxItems:100, allowCompletedRemoval:true, gate: async () => {}
+  });
+  assert.equal(summaryB.complete, true);
+  assert.equal(jumpedToFirst, false);
+  assert.equal(summaryB.scanned, 56);
 });
 
 
