@@ -108,13 +108,19 @@
     if (!structuredTags.length) tags.push(...rowText.split(/\r?\n/).map(x => x.trim()).filter(Boolean));
     const opportunity = compact(rowText).replace(/[‘’“”"'「」『』]/g, '').includes('该商品已获得开启流量加速器机会');
     const opens = clickTargets(row, ['立即开启']);
+    const hidden = !visible(row);
+    const effectLinks = clickTargets(row, ['查看效果']);
+    const hiddenEffectLink = hidden && [...row.querySelectorAll('a,button,[role="button"],span,div')]
+      .some(el => compact(el.textContent || '') === '查看效果');
+    const accelerationCard = /流量增长中|商品持续推广中|当前日均销量增长|流量加速中|长期加速/.test(compact(rowText)) ||
+      (hidden && /查看效果/.test(compact(rowText)));
     const info = row.querySelector('[class*="leftCnt"]') || row;
     const firstItem = info.querySelector('[class*="goodsItem"]');
     const title = firstItem ? [...firstItem.querySelectorAll('style,script')].reduce((value, el) => value.replace(el.textContent || '', ''), firstItem.textContent || '').trim() : rowText.split(/\r?\n/).find(x => x.trim() && !/类目|SPU\s*ID/.test(x))?.trim() || '';
-    const hidden = !visible(row);
     const id = ids.length === 1 ? ids[0] : '';
     const goodsId = identitySnapshot?.records[index]?.id === id ? identitySnapshot.records[index].goodsId : '';
     return {id, goodsId, key:goodsId || 'spu:' + id, category, tags: unique(tags), opportunity: opportunity && (opens.length === 1 || (hidden && [...row.querySelectorAll('a,button,[role="button"]')].filter(el => compact(el.textContent || '') === '立即开启').length === 1)),
+      canStop: (effectLinks.length === 1 || hiddenEffectLink) && accelerationCard,
       hidden, title: title.slice(0, 200), element: row};
   }
   function products() {
@@ -155,8 +161,103 @@
     return values[0] || null;
   }
   function drawer() { return overlay('流量加速器', el => clickTargets(el, ['立即加速']).length === 1 && /SPU\s*ID/i.test(text(el))); }
+  function stopDrawer() {
+    return overlay('商品数据分析', el => /SPU\s*ID\s*[:：]\s*\d+/i.test(text(el)));
+  }
   function priceDialog() { return overlay('调整申报价', el => el.querySelector('input') && clickTargets(el, ['确认', '确定']).length === 1); }
   function confirmation() { return overlay('确认选择?', el => clickTargets(el, ['确认', '确定']).length === 1) || overlay('确认选择？', el => clickTargets(el, ['确认', '确定']).length === 1); }
+  function stopConfirmation() {
+    const titles = ['确定停止流量加速吗?', '确定停止流量加速吗？'];
+    for (const title of titles) {
+      const found = overlay(title, el => clickTargets(el, ['停止', '确认停止']).length === 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  function stopCancelControl(el) {
+    const matches = clickTargets(el, ['我再想想', '取消']);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function stopControl(el) {
+    const matches = clickTargets(el, ['停止流量加速'], {includeDisabled:true});
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function stopStatus(el) {
+    const match = text(el).match(/流量加速状态\s*[:：]\s*([^\s|｜\r\n]{1,16})/);
+    return match ? match[1] : '';
+  }
+  function stopTab(el) {
+    const matches = clickTargets(el, ['近期流量加速效果']);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  const stopNoticeSuccess = /(?:^|[✓✔√\s])(?:操作成功|停止成功|停止流量加速成功|已停止流量加速|关闭成功|取消成功)(?:[，,。！!：:\s]|$)/;
+  const stopNoticeFailure = /操作失败|停止失败|关闭失败|系统繁忙|请求失败|稍后重试|无法停止|不可停止|暂不支持|网络异常|请求超时|已停止|未开启流量加速|无需停止|已结束/;
+  const stopAlreadyStopped = /已停止|已结束|已关闭|已取消|已过期|已失效|未开启/;
+  function stopDrawerState(drawerEl) {
+    const drawer = drawerEl || stopDrawer();
+    if (!drawer) return {loading:false,statusText:'',alreadyStopped:false,control:null,disabled:false,contentReady:false};
+    const raw = text(drawer);
+    const loading = drawer.getAttribute('aria-busy') === 'true' ||
+      !!drawer.querySelector('[aria-busy="true"],[class*="loading" i],[class*="skeleton" i]') ||
+      /加载中|正在加载|数据加载/.test(raw);
+    const statusText = stopStatus(drawer);
+    const control = stopControl(drawer);
+    const disabledControl = control && disabled(control);
+    const contentReady = !loading && /SPU销量增长效果|流量加速时效|流量加速状态|暂无数据|暂无/.test(raw);
+    return {loading,statusText,alreadyStopped:Boolean(statusText) && stopAlreadyStopped.test(statusText),control,disabled:!!disabledControl,contentReady};
+  }
+  function stopOutcomeTracker(product = {}) {
+    let initial = new Map();
+    let armed = false, clickedAt = 0, closed = false, observer = null;
+    const fresh = new Set();
+    const success = stopNoticeSuccess;
+    const failure = stopNoticeFailure;
+    return {
+      arm() {
+        initial = new Map(noticeEntries(success, failure).map(entry => [entry.el, entry.value]));
+        fresh.clear();
+        armed = true; clickedAt = performance.now();
+        if (typeof MutationObserver === 'function') {
+          observer = new MutationObserver(records => {
+            for (const el of initial.keys()) {
+              if (!el.isConnected || !noticeVisible(el)) initial.delete(el);
+            }
+            for (const entry of noticeEntries(success, failure)) {
+              if (!initial.has(entry.el) || initial.get(entry.el) !== entry.value || records.some(record => {
+                const target = record.target instanceof Element ? record.target : record.target.parentElement;
+                return target && (entry.el.contains(target) || [...record.addedNodes].some(node => node instanceof Element && entry.el.contains(node)));
+              })) fresh.add(entry.el);
+            }
+          });
+          observer.observe(document.documentElement, {subtree:true, childList:true, characterData:true, characterDataOldValue:true});
+        }
+      },
+      read() {
+        if (!armed || closed) return null;
+        for (const entry of noticeEntries(success, failure)) {
+          if (initial.get(entry.el) === entry.value && !fresh.has(entry.el)) continue;
+          if (/已停止|未开启流量加速|无需停止|已结束/.test(entry.value)) return {kind:'skipped', message:entry.value};
+          if (failure.test(entry.value)) return {kind:'failed', message:entry.value};
+          if (success.test(entry.value)) return {kind:'success', message:entry.value};
+        }
+        if (performance.now() - clickedAt >= 400 && !stopConfirmation()) {
+          const current = stopDrawer();
+          if (current && !stopControl(current) && /已停止|已结束|已关闭|已取消/.test(stopStatus(current))) {
+            return {kind:'success', message:'操作成功（状态已变更为已停止）'};
+          }
+          if (!current && product.id) {
+            const row = products().find(item => item.id === String(product.id));
+            if (row && !row.canStop) {
+            return {kind:'success', message:'操作成功（列表状态已更新）'};
+            }
+          }
+        }
+        return null;
+      },
+      debug() { return {armed, observerAck:true, seenPostCount:0}; },
+      close() { closed = true; observer?.disconnect(); observer = null; }
+    };
+  }
   function verifyIdentity(el, product) {
     const actual = readProduct(el);
     if (!/^[1-9]\d{0,39}$/.test(actual.id) || actual.id !== product.id) throw new Error('窗口SPU ID与目标商品不一致');
@@ -402,14 +503,16 @@
     }
     return true;
   }
-  function noticeEntries() {
+  function noticeEntries(successRe = noticeSuccess, failureRe = noticeFailure) {
     const candidates = new Set(document.querySelectorAll('[role="alert"],[role="status"],[aria-live="polite"],[aria-live="assertive"],[data-testid*="toast" i],[data-testid*="message" i],[data-testid*="notification" i],[class*="toast" i],[class*="message" i],[class*="notification" i]'));
     // Beast popup implementations may have neither alert semantics nor a toast class.
     const resultText = /^(?:[✓✔√]\s*)?(?:流量加速失败|加速失败|开启失败|操作失败|系统繁忙|请求失败)(?:[，,。！!：:\s]|$)|已在调价中|请勿重复操作|已开启流量加速/;
     const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+    const defaultFailure = failureRe === noticeFailure;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const value = node.textContent.trim(), parent = node.parentElement;
-      if (!parent || value.length > 500 || (!noticeSuccess.test(value) && !resultText.test(value)) || parent.closest('style,script,template,noscript,[data-traffic-assistant]') || !noticeVisible(parent)) continue;
+      const matchesFailure = defaultFailure ? resultText.test(value) : failureRe.test(value);
+      if (!parent || value.length > 500 || (!successRe.test(value) && !matchesFailure) || parent.closest('style,script,template,noscript,[data-traffic-assistant]') || !noticeVisible(parent)) continue;
       for (let container = parent, depth = 0; container && container !== document.body && container !== document.documentElement && depth < 8; container = container.parentElement, depth++) {
         const marker = container.getAttribute('data-testid') || '';
         const style = getComputedStyle(container);
@@ -422,7 +525,7 @@
     const entries = [];
     for (const el of candidates) {
       const displayed = text(el).trim();
-      if ((!noticeSuccess.test(displayed) && !noticeFailure.test(displayed)) || !noticeVisible(el)) continue;
+      if ((!successRe.test(displayed) && !failureRe.test(displayed)) || !noticeVisible(el)) continue;
       const nodes = new Map();
       const parts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       let hasHiddenText = false;
@@ -435,11 +538,11 @@
         nodes.set(node, node.textContent);
       }
       const value = hasHiddenText ? [...nodes.values()].join('').trim() : displayed;
-      const success = noticeSuccess.test(value), failed = noticeFailure.test(value);
+      const success = successRe.test(value), failed = failureRe.test(value);
       if (!success && !failed) continue;
-      const matching = [...nodes].filter(([, content]) => noticeSuccess.test(content.trim()) || noticeFailure.test(content.trim()));
-      const hasCompoundText = (success && !matching.some(([, content]) => noticeSuccess.test(content.trim()))) ||
-        (failed && !matching.some(([, content]) => noticeFailure.test(content.trim())));
+      const matching = [...nodes].filter(([, content]) => successRe.test(content.trim()) || failureRe.test(content.trim()));
+      const hasCompoundText = (success && !matching.some(([, content]) => successRe.test(content.trim()))) ||
+        (failed && !matching.some(([, content]) => failureRe.test(content.trim())));
       entries.push({el, value, nodes:hasCompoundText ? nodes : new Map(matching), success, failed});
     }
     return entries.filter(entry => ![...entry.nodes.keys()].every(node => entries.some(child =>
@@ -447,6 +550,7 @@
   }
   function notices() { return noticeEntries().map(entry => entry.el); }
   function hasVisibleSuccessNotice() { return noticeEntries().some(entry => entry.success); }
+  function hasVisibleStopSuccessNotice() { return noticeEntries(stopNoticeSuccess, stopNoticeFailure).some(entry => entry.success); }
   function activeListRow(spuId) {
     const rows = rowCandidates().filter(row => [...(row.textContent || '').matchAll(/SPU\s*ID\s*[:：]\s*(\d+)/gi)]
       .some(match => match[1] === spuId));
@@ -902,5 +1006,5 @@
       rowCount:rowCandidates().length, drawerOpen, priceDialogOpen, confirmationOpen,
       lastOutcomeDebug:lastOutcomeDebug && R.sanitizeOutcomeDebug(lastOutcomeDebug)};
   }
-  root.TrafficDOM = {version,visible, overlayOpen, disabled, text, exact, control, click, allowedPage, refreshIdentities, products, drawer, priceDialog, confirmation, verifyIdentity, select14, is14Selected, getMore, readPriceRows, setValue, verifyValues, verifyStagedPrices, outcomeTracker, notices, hasVisibleSuccessNotice, pageInfo, firstPage, pauseUpdater, restoreUpdater, scrollArea, revealRows, fingerprint, loading, serverProblem, drawerCloseControl, closeDrawer, diagnostics,sleep,searchControls,searchBySpuIds};
+  root.TrafficDOM = {version,visible, overlayOpen, disabled, text, exact, control, click, allowedPage, refreshIdentities, products, drawer, stopDrawer, stopDrawerState, priceDialog, confirmation, stopConfirmation, stopCancelControl, stopControl, stopStatus, stopTab, verifyIdentity, select14, is14Selected, getMore, readPriceRows, setValue, verifyValues, verifyStagedPrices, outcomeTracker, stopOutcomeTracker, notices, hasVisibleSuccessNotice, hasVisibleStopSuccessNotice, pageInfo, firstPage, pauseUpdater, restoreUpdater, scrollArea, revealRows, fingerprint, loading, serverProblem, drawerCloseControl, closeDrawer, diagnostics,sleep,searchControls,searchBySpuIds};
 })(globalThis);

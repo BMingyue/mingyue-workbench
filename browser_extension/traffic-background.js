@@ -237,18 +237,19 @@
     await closeWorker(run,worker);
     await halt(run,reason);
   }
-  function candidateList(input, saved) {
+  function candidateList(input, saved, taskKind = 'apply') {
     if (!Array.isArray(input) || input.length > 50000) throw Error('候选商品清单无效');
     const now = Date.now();
-    const protectedItems = (saved.trafficConfirmedSuccess || []).filter(item => Date.parse(item.expiresAt) > now);
+    const protectedItems = taskKind === 'stop' ? [] : (saved.trafficConfirmedSuccess || []).filter(item => Date.parse(item.expiresAt) > now);
     const ids = new Set(protectedItems.map(item => item.id)), keys = new Set(protectedItems.map(item => item.key));
     const candidates = [];
     for (const item of input) {
       if (!validId(item?.id) || (item.goodsId && !validId(item.goodsId)) || item.key !== (item.goodsId || 'spu:' + item.id) ||
           !Array.isArray(item.tags) || !item.tags.every(tag => typeof tag === 'string')) throw Error('候选商品标识无效');
+      if (taskKind === 'stop' && item.canStop !== true) continue;
       if (ids.has(item.id) || keys.has(item.key)) continue;
       ids.add(item.id); keys.add(item.key);
-      candidates.push({id:item.id,goodsId:item.goodsId || '',key:item.key,title:String(item.title || ''),category:String(item.category || ''),tags:item.tags,page:item.page});
+      candidates.push({id:item.id,goodsId:item.goodsId || '',key:item.key,title:String(item.title || ''),category:String(item.category || ''),tags:item.tags,page:item.page,canStop:item.canStop === true});
     }
     return candidates;
   }
@@ -325,20 +326,22 @@
   async function startParallel(message, tab, lease) {
     if (lease.parallel) throw Error('并发运行已启动');
     const {concurrency,windowMode,config} = message;
+    const taskKind = message.taskKind === 'stop' ? 'stop' : 'apply';
     if (!Number.isInteger(concurrency) || concurrency < 2 || concurrency > 4 || !['tiled','tabs'].includes(windowMode) || !config ||
         config.concurrency !== concurrency || config.windowMode !== windowMode) throw Error('并发配置无效');
-    const saved = await chrome.storage.local.get(protectionKeys);
-    if (TrafficRules.pendingEntries(saved).length) throw Error('存在待核实的提交，请核实后再运行');
-    const candidates = candidateList(message.candidates,saved);
+    const saved = taskKind === 'stop' ? {} : await chrome.storage.local.get(protectionKeys);
+    if (taskKind !== 'stop' && TrafficRules.pendingEntries(saved).length) throw Error('存在待核实的提交，请核实后再运行');
+    const candidates = candidateList(message.candidates,saved,taskKind);
     if (candidates.length < 2) return {ok:true,status:{phase:'fallback',reason:'去重后不足两件，继续在主页面处理',records:[],workers:[]}};
     const sourceTab = await chrome.tabs.get(tab.id);
     if (!allowed(sourceTab.url) || typeof wbSellerIdentity !== 'function') throw Error('流量分析来源页已变化');
     const mallId = lease.mallId || (await wbSellerIdentity(sourceTab,{verifiedOnly:true})).current_mall_id;
     if (!validId(mallId) || (message.mallId != null && message.mallId !== mallId)) throw Error('无法核对原操作页店铺');
-    if (config.mode !== 'workbench' || config.plan?.mallId !== mallId || !Number.isSafeInteger(config.markupCents) ||
-        config.markupCents < 0 || config.markupCents > 100000) throw Error('并发活动价计划与店铺或加价设置不一致');
+    if (taskKind !== 'stop' && (config.mode !== 'workbench' || config.plan?.mallId !== mallId || !Number.isSafeInteger(config.markupCents) ||
+        config.markupCents < 0 || config.markupCents > 100000)) throw Error('并发活动价计划与店铺或加价设置不一致');
+    if (taskKind === 'stop' && config.mode !== 'stop') throw Error('批量关闭任务类型无效');
     await verifyPanelShop(sourceTab,mallId,allowed,true);
-    const run = {runId:message.runId,tabId:tab.id,mallId,config,candidates,windowMode,next:0,phase:'starting',reason:'',records:[],workers:[],
+    const run = {runId:message.runId,tabId:tab.id,mallId,config,taskKind,candidates,windowMode,next:0,phase:'starting',reason:'',records:[],workers:[],
       unknownCount:0,consecutiveUnknown:0,lastOutcomeDebug:null};
     for (let index = 0; index < Math.min(concurrency,candidates.length); index++) run.workers.push({workerNumber:index+1,assigned:new Map()});
     parallel = run;
@@ -387,6 +390,21 @@
     const reported = message.result || message.record?.result;
     if (!['success','failed','unknown','fatalServer','skipped','stopped'].includes(reported)) throw Error('处理结果无效');
     const serverError = reported === 'fatalServer' || message.fatalServer === true;
+    if (run.taskKind === 'stop' && (message.terminal === true || (!candidate && serverError))) {
+      run.fatalServer = serverError;
+      await halt(run, reason || '并发窗口安全中断');
+      return {ok:true,continueRun:false,state:run.phase};
+    }
+    if (run.taskKind === 'stop' && message.cleanupFailed === true && !candidate) {
+      for (const [key, pending] of worker.assigned) {
+        addRecord(run, worker, pending, 'skipped', '并发窗口清理失败，剩余商品已跳过');
+        worker.assigned.delete(key);
+      }
+      await closeWorker(run, worker);
+      if (run.workers.every(item => item.closed) && run.next < run.candidates.length) await halt(run, reason || '并发窗口清理失败，无法继续派发');
+      else await progressRun(run);
+      return {ok:true,continueRun:!run.stopped,state:run.phase};
+    }
     if (serverError) run.fatalServer = true;
     if (!candidate) {
       if (serverError || reported === 'unknown' || reported === 'stopped') {
@@ -403,6 +421,24 @@
     if (message.notSubmitted === true && reported === 'success') throw Error('商品未提交，不能登记成功');
     if (message.outcomeTimeout === true && (reported !== 'unknown' || message.notSubmitted === true)) {
       throw Error('提交超时回报与商品结果不一致');
+    }
+    if (run.taskKind === 'stop') {
+      worker.assigned.delete(candidate.key);
+      const stopResult = ['success', 'skipped'].includes(reported) ? reported : 'failed';
+      addRecord(run, worker, candidate, stopResult, reason || (stopResult === 'success' ? '关闭成功' : '异常跳过'), message.record?.prices || []);
+      if (message.cleanupFailed === true) {
+        for (const [key, pending] of worker.assigned) {
+          addRecord(run, worker, pending, 'skipped', '并发窗口清理失败，剩余商品已跳过');
+          worker.assigned.delete(key);
+        }
+        await closeWorker(run, worker);
+        if (run.workers.every(item => item.closed) && run.next < run.candidates.length) {
+          await halt(run, '并发窗口清理失败，无法继续派发');
+        } else await progressRun(run);
+      } else {
+        await progressRun(run);
+      }
+      return {ok:true,continueRun:!run.stopped,state:run.phase};
     }
     const cleanupFailed = message.cleanupFailed === true;
     const recoverable = run.phase === 'running' && prepared && reported === 'unknown' && message.outcomeTimeout === true && !serverError && !cleanupFailed;
@@ -624,7 +660,7 @@
         if (busy || (reservation && reservation.expiresAt > Date.now())) { globalThis.wbTrafficActive = Boolean(trafficLease); return {ok:false,message:'工作台正在采集或等待继续采集，请先完成或停止采集，再运行流量加速器'}; }
         let mallId;
         try {
-          if (message.mode === 'apply' || message.mode === 'scan') {
+          if (message.mode === 'apply' || message.mode === 'scan' || message.mode === 'stop') {
             const tab = await chrome.tabs.get(tabId);
             if (!allowed(tab.url) || typeof wbSellerIdentity !== 'function') throw Error('无法核对当前店铺');
             mallId = (await wbSellerIdentity(tab,{verifiedOnly:true})).current_mall_id;

@@ -2,12 +2,12 @@
  'use strict';
  const D=root.TrafficDOM,R=root.TrafficRules;
  async function collect(config,options){
-  const saved=R.validate(config),started=new Date().toISOString(),mutable=options.allowCompletedRemoval===true;
-  if(!saved.plan?.products)throw Error('工作台活动价计划尚未加载');
+  const saved=R.validate(config),started=new Date().toISOString(),stopMode=options.mode==='stop',mutable=options.allowCompletedRemoval===true||stopMode;
+  if(!stopMode&&!saved.plan?.products)throw Error('工作台活动价计划尚未加载');
   const sleep=ms=>D.sleep(ms,options.allowHidden===true);
   const check=options.gate||(async()=>{if(!D.allowedPage())throw Error('已离开流量分析页面')});
   const gate=async()=>{
-   do{await check();if(root.__trafficReadOnlyStop)throw Error('用户已停止只读测试');const problem=D.serverProblem();if(problem)throw Error('页面提示服务器或网络异常，已停止，未自动重试：'+problem);if(options.allowHidden||document.visibilityState!=='hidden')return;await sleep(120)}while(true);
+   do{await check();if(root.__trafficReadOnlyStop)throw Error('用户已停止只读测试');const problem=D.serverProblem();if(!stopMode&&problem)throw Error('页面提示服务器或网络异常，已停止，未自动重试：'+problem);if(options.allowHidden||document.visibilityState!=='hidden')return;await sleep(120)}while(true);
   };
   async function waitInfo(message){
    await options.onLoading?.({message});
@@ -29,7 +29,7 @@
   function validate(info){
    if(info.pageSize!==size)throw Error('运行中更改了每页条数，已停止；请在停止状态设置好后重新扫描');
    const completed=mutable?Number(options.completedCount?.()||0):0;
-   if(info.total>total||info.total<total-completed)throw Error('列表总数发生了非本轮成功造成的变化，请保持筛选条件后重试');
+   if(info.total>total||(!stopMode&&info.total<total-completed))throw Error('列表总数发生了非本轮成功造成的变化，请保持筛选条件后重试');
    if(!mutable&&info.total!==total)throw Error('列表总数被其他操作改变，请保持筛选条件后重试');
    return info;
   }
@@ -47,7 +47,7 @@
    while(Date.now()<deadline){
     const pausedAt=Date.now();await gate();deadline+=Date.now()-pausedAt;
     let info;try{info=D.pageInfo()}catch{await sleep(120);continue}
-    if(info.total===0&&total>0&&(!mutable||Number(options.completedCount?.()||0)<total)){await sleep(120);continue}
+    if(info.total===0&&total>0&&!stopMode&&(!mutable||Number(options.completedCount?.()||0)<total)){await sleep(120);continue}
     validate(info);
     if(mutable&&number>Math.max(1,Math.ceil(info.total/size))&&info.current!==number)return{redirect:info.current};
     try{await D.refreshIdentities();lastIdentityError=''}catch(error){lastIdentityError=error.message;observed=D.products().length;await sleep(120);continue}
@@ -75,7 +75,7 @@
     const{info,products,signature}=result;previousPage=signature;rowCount+=products.length;
     if(options.prefilledSpus&&products.some(product=>!options.prefilledSpus.has(product.id)))throw Error('当前结果包含工作台查询范围外的 SPU，已停止，请重新带入查询');
     const fresh=products.filter(product=>!seen.has(product.key));
-    const freshItems=fresh.map(product=>{const match=R.matchProduct(product,saved);return{id:product.id,goodsId:product.goodsId,key:product.key,title:product.title,category:product.category,tags:product.tags,hidden:product.hidden,opportunity:product.opportunity,matched:match.ok,reason:match.reason,page:number,pass:1}});
+    const freshItems=fresh.map(product=>{const match=stopMode?R.matchStopProduct(product):R.matchProduct(product,saved);return{id:product.id,goodsId:product.goodsId,key:product.key,title:product.title,category:product.category,tags:product.tags,hidden:product.hidden,opportunity:product.opportunity,canStop:product.canStop,matched:match.ok,reason:match.reason,page:number,pass:1}});
     fresh.forEach(product=>seen.add(product.key));items.push(...freshItems);
     const coverage={pass:1,page:number,pageSize:size,expected:info.expected,scanned:products.length,uniqueAdded:fresh.length,uniqueTotal:seen.size,duplicate:products.length-fresh.length,matched:freshItems.filter(item=>item.matched).length};pages.push(coverage);
     await options.onPage?.({page:info,products:fresh,items:freshItems,coverage});
@@ -83,13 +83,14 @@
     if(options.stopWhen?.())return summary(false);
     // All original items have been read and processed. Own successful removals may
     // temporarily destroy the footer; no additional page is needed in this case.
-    if(seen.size===total)return summary(true);
+    if(seen.size>=total)return summary(true);
     const after=validate(await waitInfo('等待处理后的商品分页加载'));
+    if(stopMode&&after.total===0)return summary(true);
     if(mutable&&after.total<info.total){
      await options.onLoading?.({message:'本轮成功后列表剩余'+after.total+'条，继续核对当前页补入的商品'});
      number=after.current;allowSame=true;continue;
     }
-    if(number>=Math.max(1,Math.ceil(after.total/size))){if(!after.last)throw Error('末页状态异常，页数可能改变');break}
+    if(number>=Math.max(1,Math.ceil(after.total/size))){if(!after.last)throw Error('末页状态异常，页数可能改变');if(stopMode&&seen.size>=after.total)return summary(true);break}
     await pageWait();
     const next=validate(await waitInfo('等待下一页按钮就绪'));
     if(mutable&&next.total<after.total){number=next.current;allowSame=true;continue}

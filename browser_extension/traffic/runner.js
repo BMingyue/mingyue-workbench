@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const version = '2.0.2';
+  const version = '2.1.0';
   if (globalThis.__temuTrafficAssistant?.version === version) { globalThis.__temuTrafficAssistant.show(); return; }
   if (globalThis.__temuTrafficAssistant?.state.running || globalThis.__temuTrafficAssistant?.state.starting) return;
   document.querySelectorAll('[data-traffic-assistant]').forEach(el => el.remove());
@@ -52,6 +52,11 @@
       #wrap .hint,#wrap details,#wrap .footer{font-size:12px}
       #wrap .actionDock{flex:none;padding:10px 16px 7px;background:var(--my-tint);border-top:1px solid var(--my-line)}
       #wrap .actionDock .row{margin:0}
+      #wrap #startActions{display:flex;flex-direction:column;align-items:stretch;gap:6px}
+      #wrap #startActions>.row{display:flex;gap:8px}
+      #wrap #startActions>.row>*{flex:1;min-width:0}
+      #wrap .stopAction{width:100%;border-color:var(--my-red,#ad4c37)!important;color:var(--my-red,#ad4c37)!important;background:var(--my-field,transparent)}
+      #wrap .stopHint{margin:0;color:var(--my-muted);line-height:1.4}
       #wrap .actionDock button{min-height:36px;font-size:13px!important}
       #wrap .footer{padding:7px 4px 0;border:0;color:var(--my-muted)!important;font-size:11px;
         text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -86,7 +91,7 @@
         <div id="status" class="status">就绪 · 建议先仅扫描，核对匹配范围。</div><div id="workerSummary" class="hint hidden"></div><div class="sectionTitle">处理记录</div><div class="logs" id="logs"><div class="log">尚未运行</div></div><div class="row"><button id="exportResults" class="tiny">导出结果CSV</button><button id="diagnose" class="tiny">导出页面诊断</button></div>
       </div>
       <div class="actionDock">
-        <div class="row" id="startActions"><button id="scan">只读扫描</button><button class="primary" id="start">一键开启</button></div>
+        <div class="row" id="startActions"><div class="row"><button id="scan">只读扫描</button><button class="primary" id="start">一键开启</button></div><button id="batchStop" class="danger stopAction">批量关闭当前筛选加速器</button><div class="hint stopHint">直接作用于当前筛选列表，不依赖工作台规则，遇到问题会自动跳过。</div></div>
         <div class="row hidden" id="runActions"><button id="pause">暂停</button><button id="stop" class="danger">停止</button></div>
         <div class="footer">美国站 · 记录保存在本机 · 拖动右下角调整大小</div>
       </div>
@@ -115,7 +120,7 @@
   }
   function persist() {
     const {plan, ...config} = activeConfig || loadedConfig;
-    const snapshot = JSON.parse(JSON.stringify({config, runId, records: state.records, logs: state.logs, counts: state.counts, coverage:state.coverage, scanScope:state.scanScope, step:state.step, lastError:state.lastError, lastOutcomeDebug:state.lastOutcomeDebug, status: $('status').textContent, time: new Date().toISOString()}));
+    const snapshot = JSON.parse(JSON.stringify({config, mode: state.mode, runId, records: state.records, logs: state.logs, counts: state.counts, coverage:state.coverage, scanScope:state.scanScope, step:state.step, lastError:state.lastError, lastOutcomeDebug:state.lastOutcomeDebug, status: $('status').textContent, time: new Date().toISOString()}));
     persistQueue = persistQueue.catch(() => {}).then(() => chrome.storage.local.set({trafficLastRun: snapshot}));
     return persistQueue;
   }
@@ -163,12 +168,28 @@
     $('maxPages').value = loadedConfig.maxPages; $('delayMs').value = loadedConfig.delayMs; $('scanPageSeconds').value = loadedConfig.scanPageDelayMs / 1000;
     $('concurrency').value = loadedConfig.concurrency; $('windowMode').value = loadedConfig.windowMode;
   }
-  function readConfig() {
-    if (!$('markupYuan').value) throw new Error('请填写活动价加价金额');
-    return R.validate({...loadedConfig, duration: 14,
-      markupYuan: $('markupYuan').value,
-      maxPages: Number($('maxPages').value), delayMs: Number($('delayMs').value), scanPageDelayMs: Number($('scanPageSeconds').value) * 1000,
-      concurrency:Number($('concurrency').value), windowMode:$('windowMode').value});
+  function readConfig(mode = 'apply') {
+    const markup = $('markupYuan').value;
+    const fields = {
+      ...loadedConfig,
+      duration: 14,
+      maxPages: Number($('maxPages').value),
+      delayMs: Number($('delayMs').value),
+      scanPageDelayMs: Number($('scanPageSeconds').value) * 1000,
+      concurrency: Number($('concurrency').value),
+      windowMode: $('windowMode').value
+    };
+    if (mode === 'stop') {
+      fields.markupCents = loadedConfig.markupCents;
+      if (markup.trim()) {
+        try { R.cents(markup); fields.markupYuan = markup; } catch {}
+      }
+      fields.mode = 'stop';
+    } else {
+      if (!markup.trim()) throw new Error('请填写活动价加价金额');
+      fields.markupYuan = markup;
+    }
+    return R.validate(fields);
   }
   async function refreshPlan(expectedMallId) {
     const request = ++planRequest;
@@ -193,6 +214,7 @@
   }
   function updateStartButtons() {
     $('start').disabled = $('scan').disabled = !state.ready || state.prefilling || prefillFailed;
+    $('batchStop').disabled = !state.ready || state.prefilling;
   }
   async function prefill({mallId, spuIds}) {
     if (state.running || state.starting || state.resolvingPending || state.prefilling) throw new Error('助手正在处理任务，请停止后再带入查询');
@@ -242,10 +264,10 @@
     return response;
   }
   async function gate() {
-    checkSubmissionContext(state.mode === 'apply' || state.worker);
+    checkSubmissionContext(state.mode === 'apply' || state.mode === 'stop' || state.worker);
     if (state.stop) throw new Error('用户已停止');
     const problem = D.serverProblem();
-    if (problem) throw Object.assign(new Error('服务器或网络异常，停止后续操作，未自动重试：' + problem), {fatalServer: true});
+    if (problem && state.mode !== 'stop') throw Object.assign(new Error('服务器或网络异常，停止后续操作，未自动重试：' + problem), {fatalServer: true});
     while (state.paused && !state.stop) {
       await D.sleep(150);
       if (state.worker) {
@@ -292,6 +314,41 @@
     const drawer = D.drawer();
     if (drawer) { D.closeDrawer(drawer); await closed(() => !D.drawer(), '加速器窗口关闭'); }
     if (D.priceDialog() || D.confirmation() || D.drawer()) throw new Error('窗口未关闭，停止以免处理错商品');
+  }
+  async function cleanupStop() {
+    const waitUntil = async (predicate, timeout) => {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await D.sleep(60);
+      }
+      return predicate();
+    };
+    const confirmation = D.stopConfirmation?.();
+    if (confirmation) {
+      const cancel = D.stopCancelControl?.(confirmation) || (() => {
+        try {
+          const controls = ['我再想想', '取消'].flatMap(label => [...confirmation.querySelectorAll('button,a,[role="button"]')]
+            .filter(el => D.text(el).trim() === label && !D.disabled?.(el)));
+          return controls.length === 1 ? controls[0] : null;
+        } catch { return null; }
+      })();
+      if (cancel) D.click(cancel);
+      else try { document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); } catch {}
+      if (!await waitUntil(() => !D.stopConfirmation?.(), 1200)) {
+        try { document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); } catch {}
+        await waitUntil(() => !D.stopConfirmation?.(), 1000);
+      }
+    }
+    const drawer = D.stopDrawer?.() || D.drawer?.();
+    if (drawer) {
+      try { D.closeDrawer(drawer); } catch {}
+      if (!await waitUntil(() => !D.stopDrawer?.() && !D.drawer?.(), 1500)) {
+        try { document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); } catch {}
+        await waitUntil(() => !D.stopDrawer?.() && !D.drawer?.(), 1000);
+      }
+    }
+    if (D.stopConfirmation?.() || D.stopDrawer?.() || D.drawer?.()) throw new Error('关闭商品数据分析抽屉失败，已停止当前窗口');
   }
   async function prepareWorkerSubmission(pending) {
     for (;;) {
@@ -348,6 +405,36 @@
       await record(item,'skipped','当前主页面已找不到本轮扫描的商品');
     }
   }
+  async function stopSingleCandidates(candidates) {
+    const remaining = new Map(candidates.map(item => [item.key,item]));
+    const stopVisible = async product => {
+      const item = remaining.get(product.key);
+      if (!item || item.id !== product.id) return;
+      remaining.delete(product.key);
+      state.page = item.page;
+      state.counts.seen++;
+      const match = R.matchStopProduct(product);
+      if (!match.ok) await record(item,'skipped',match.reason);
+      else await stopProduct(product);
+    };
+    await gate();
+    await D.refreshIdentities();
+    for (const product of D.products()) await stopVisible(product);
+    if (remaining.size) {
+      await globalThis.TrafficScanOnly.run(activeConfig, {
+        mode:'stop', gate, allowCompletedRemoval:true, stopWhen:() => remaining.size === 0,
+        onPage:async ({page,products}) => {
+          state.page = page.current;
+          for (const product of products) await stopVisible(product);
+        }
+      });
+    }
+    for (const item of remaining.values()) {
+      state.page = item.page;
+      state.counts.seen++;
+      await record(item,'skipped','当前页面未找到该商品，已跳过');
+    }
+  }
   async function runParallel(candidates) {
     state.parallel = true;
     const bar = $('progress');
@@ -356,7 +443,7 @@
     bar.setAttribute('aria-label','流量加速并发进度');
     let applied = 0;
     try {
-      const initial = await trafficMessage('TRAFFIC_PARALLEL_START',{mallId:state.mallId,config:activeConfig,candidates,concurrency:activeConfig.concurrency,windowMode:activeConfig.windowMode});
+      const initial = await trafficMessage('TRAFFIC_PARALLEL_START',{mallId:state.mallId,taskKind:state.mode,config:activeConfig,candidates,concurrency:activeConfig.concurrency,windowMode:activeConfig.windowMode});
       if (initial.status?.phase === 'fallback') { log(initial.status.reason); return false; }
       if (state.stop || state.paused) await trafficMessage('TRAFFIC_PARALLEL_CONTROL',{action:state.stop ? 'stop' : 'pause'});
       for (;;) {
@@ -414,8 +501,9 @@
     try {
       const registered = await trafficMessage('TRAFFIC_WORKER_REGISTER');
       state.workerNumber = registered.workerNumber;
-      activeConfig = R.validate(registered.config);
-      if (!registered.mallId || activeConfig.plan?.mallId !== registered.mallId) throw new Error('并发活动价计划与店铺不一致');
+      activeConfig = {...R.validate(registered.config), mode: registered.config.mode === 'stop' ? 'stop' : 'workbench'};
+      state.mode = activeConfig.mode === 'stop' ? 'stop' : 'apply';
+      if (!registered.mallId || (activeConfig.mode !== 'stop' && activeConfig.plan?.mallId !== registered.mallId)) throw new Error('并发活动价计划与店铺不一致');
       state.mallId = registered.mallId;
       try { await waitFor(D.searchControls,'商品ID查询控件',{timeout:Math.min(activeConfig.timeoutMs,20000)}); }
       catch (error) {
@@ -430,8 +518,21 @@
         if (claimed.state === 'done') break;
         if (claimed.state === 'wait') { await D.sleep(150); continue; }
         if (claimed.state !== 'claimed' || !claimed.candidates?.length) throw new Error('并发任务批次无效');
-        await gate();
-        await D.searchBySpuIds(claimed.candidates.map(item => item.id),{gate,timeoutMs:activeConfig.timeoutMs});
+        if (typeof gate === 'function') await gate();
+        try {
+          await D.searchBySpuIds(claimed.candidates.map(item => item.id),{gate,timeoutMs:activeConfig.timeoutMs});
+        } catch (error) {
+          if (activeConfig.mode !== 'stop' || error.terminal || state.stop) throw error;
+          for (const item of claimed.candidates) {
+            const reply = await trafficMessage('TRAFFIC_WORKER_REPORT', {
+              key:item.key, result:'failed', reason:'SPU 查询失败已跳过：' + error.message,
+              record:{runId,id:item.id,goodsId:item.goodsId,key:item.key,title:item.title,category:item.category,tags:item.tags.join(' / '),result:'failed',reason:'SPU 查询失败已跳过：' + error.message,page:item.page,time:new Date().toISOString()}
+            });
+            if (reply?.continueRun === false) { state.stop = true; break; }
+          }
+          if (state.stop) break;
+          continue;
+        }
         for (const item of claimed.candidates) {
           candidate = item; state.page = item.page;
           const control = await trafficMessage('TRAFFIC_WORKER_GATE');
@@ -443,8 +544,9 @@
           const matches = D.products().filter(product => product.id === item.id && product.key === item.key);
           if (matches.length !== 1) await record(item,'skipped','查询结果中未找到唯一匹配的SPU');
           else {
-            const match = R.matchProduct(matches[0],activeConfig);
+            const match = activeConfig.mode === 'stop' ? R.matchStopProduct(matches[0]) : R.matchProduct(matches[0],activeConfig);
             if (!match.ok) await record(item,'skipped',match.reason);
+            else if (activeConfig.mode === 'stop') await stopProduct(matches[0]);
             else await processProduct(matches[0]);
           }
           candidate = null;
@@ -456,13 +558,21 @@
     } catch (error) {
       setStatus(error.message);
       if (error.reported) return;
+      if (activeConfig?.mode === 'stop' && error.cleanupFailed && candidate) {
+        try { await trafficMessage('TRAFFIC_WORKER_REPORT',{key:candidate.key,result:'failed',reason:error.message,cleanupFailed:true}); } catch {}
+        return;
+      }
+      if (activeConfig?.mode === 'stop' && error.terminal) {
+        try { await trafficMessage('TRAFFIC_WORKER_REPORT',{result:'fatalServer',terminal:true,reason:error.message}); } catch {}
+        return;
+      }
       const recorded = error.unknown || error.outcomeRecorded;
       if (!state.stop && !recorded) {
         const uncertain = state.committed && candidate;
         try {
           await trafficMessage('TRAFFIC_WORKER_REPORT',{
             ...(uncertain ? {key:candidate.key,result:'unknown',outcomeTimeout:false,outcomeDebug:error.outcomeDebug} : {result:'fatalServer',outcomeTimeout:false}),
-            reason:error.message
+            reason:error.message, cleanupFailed:error.cleanupFailed === true
           });
         } catch {}
       } else if (error.outcomeRecorded) {
@@ -472,6 +582,96 @@
       state.running = false;
       delete host.dataset.trafficRunning;
       try { await trafficMessage('TRAFFIC_WORKER_EXIT'); } catch {}
+    }
+  }
+  async function stopProduct(product) {
+    state.attempted ||= new Set();
+    if (state.attempted.has(product.id)) return;
+    if (state.attempted.size) await settle();
+    state.attempted.add(product.id);
+    let tracker = null, recorded = false, terminalError = null;
+    const phase = message => { state.step = message; setStatus((state.worker ? '处理中 SPU ' : 'SPU ') + product.id + ' · ' + message); };
+    const save = async (result, reason) => {
+      if (recorded) return;
+      recorded = true;
+      const response = await record(product, result, reason, [], true, result);
+      log(reason, result === 'success' ? 'success' : result === 'skipped' ? 'info' : 'failed', product.id);
+      if (state.worker && response?.continueRun === false) {
+        state.stop = true;
+        throw Object.assign(new Error('并发协调器已停止派发'), {reported:true});
+      }
+    };
+    try {
+      phase('重新核对商品');
+      await D.refreshIdentities();
+      const live = D.products().filter(item => item.id === product.id && item.key === product.key);
+      if (live.length !== 1) throw new Error('关闭前未找到唯一匹配的商品');
+      const match = R.matchStopProduct(live[0]);
+      if (!match.ok) { await save('skipped', match.reason); return; }
+      await act(D.control(live[0].element, ['查看效果']));
+      let drawer = await waitFor(() => D.stopDrawer?.() || D.drawer?.(), '商品数据分析抽屉', {timeout:Math.min(activeConfig.timeoutMs, 10000)});
+      D.verifyIdentity(drawer, product, activeConfig);
+      const openedAt = Date.now();
+      const waitLimit = Math.min(activeConfig.timeoutMs, 10000);
+      let tabClicked = false, disabledSince = 0, readySince = 0, button = null;
+      while (Date.now() - openedAt < waitLimit) {
+        if (typeof gate === 'function') await gate();
+        const current = D.stopDrawer?.() || drawer;
+        const stateInfo = D.stopDrawerState?.(current) || {
+          loading:false, statusText:D.stopStatus?.(current) || '', alreadyStopped:false,
+          control:D.stopControl?.(current), disabled:false, contentReady:true
+        };
+        if (stateInfo.control && !stateInfo.disabled) { button = stateInfo.control; break; }
+        if (stateInfo.alreadyStopped && !stateInfo.control && !stateInfo.loading) {
+          await save('skipped', '商品已停止或无需关闭'); return;
+        }
+        if (stateInfo.control && stateInfo.disabled) {
+          disabledSince ||= Date.now();
+          if (Date.now() - disabledSince >= 400) { await save('skipped', '停止按钮当前不可用'); return; }
+        } else disabledSince = 0;
+        if (!stateInfo.contentReady && !tabClicked && Date.now() - openedAt >= 1200) {
+          const tab = D.stopTab?.(current);
+          if (tab) { await act(tab); tabClicked = true; }
+        }
+        if (stateInfo.contentReady && !stateInfo.loading) {
+          readySince ||= Date.now();
+          if (Date.now() - readySince >= Math.min(1800, Math.max(400, activeConfig.timeoutMs - 100))) {
+            await save('skipped', '抽屉已就绪但未找到可用的停止按钮'); return;
+          }
+        } else readySince = 0;
+        await D.sleep(60);
+      }
+      if (!button) { await save('skipped', '未找到可用的停止流量加速按钮'); return; }
+      phase('打开停止确认');
+      await act(button);
+      const confirmation = await waitFor(() => D.stopConfirmation?.(), '停止流量加速确认弹窗', {timeout:Math.min(activeConfig.timeoutMs, 10000)});
+      let confirmButton;
+      try { confirmButton = D.control(confirmation, ['停止', '确认停止']); } catch { confirmButton = null; }
+      if (!confirmButton || D.disabled?.(confirmButton)) { await save('skipped', '停止确认按钮不可用'); return; }
+      tracker = D.stopOutcomeTracker?.(product) || D.outcomeTracker?.(product);
+      phase('等待旧提示消失');
+      let waited = 0;
+      while (D.hasVisibleStopSuccessNotice?.() && waited < 2500) { await D.sleep(100); waited += 100; }
+      tracker?.arm?.();
+      phase('点击停止');
+      D.click(confirmButton);
+      const outcome = await waitFor(() => {
+        const current = tracker?.read?.();
+        if (current) return current;
+        return null;
+      }, '关闭流量加速结果', {observeOnly:true, timeout:Math.min(activeConfig.resultTimeoutMs, 12000)});
+      if (outcome.kind === 'failed') await save('failed', outcome.message || '停止流量加速失败');
+      else if (outcome.kind === 'skipped') await save('skipped', outcome.message || '商品无需关闭');
+      else await save('success', outcome.message || '操作成功');
+    } catch (error) {
+      if (state.stop || error.terminal) { terminalError = error; throw error; }
+      await save('failed', error.message || '关闭流量加速时发生异常，已跳过');
+    } finally {
+      try { tracker?.close?.(); } catch {}
+      if (!terminalError && !state.stop) {
+        try { await cleanupStop(); }
+        catch (error) { error.cleanupFailed = true; throw error; }
+      }
     }
   }
   async function processProduct(product) {
@@ -679,31 +879,38 @@
     }
   }
   async function run(mode) {
-    if (state.running || state.starting || state.resolvingPending || state.prefilling || prefillFailed || !state.ready) return;
+    if (state.running || state.starting || state.resolvingPending || state.prefilling || (mode !== 'stop' && prefillFailed) || !state.ready) return;
     state.starting = true;
     let acquired = false;
     try {
       $('errors').textContent = '';
-      const settings = readConfig();
-      if (D.priceDialog() || D.confirmation() || D.drawer()) throw new Error('请先关闭手动打开的加速器窗口，再开始任务');
+      const settings = readConfig(mode);
+      if (D.priceDialog() || D.confirmation() || D.drawer() || D.stopDrawer?.() || D.stopConfirmation?.()) throw new Error('请先关闭手动打开的加速器窗口，再开始任务');
       runId = crypto.randomUUID();
       const lock = await chrome.runtime.sendMessage({trafficLock: 'acquire', runId, mode});
       if (!lock?.ok) throw new Error(lock?.message || '未能获得运行锁');
       acquired = true;
-      // Imports and other tabs use the same lock. Read protections only after owning it.
-      const {trafficPending, trafficPendingQueue=[],trafficConfirmedSuccess=[]} = await chrome.storage.local.get(['trafficPending','trafficPendingQueue','trafficConfirmedSuccess']);
-      const unresolved = trafficPending || trafficPendingQueue[0];
-      if (unresolved) throw new Error('上次提交的SPU ' + unresolved.id + '结果未确认。请先人工核实，再使用面板里的“已核实”按钮解除记录。');
-      if (!/^[1-9]\d{0,39}$/.test(lock.mallId || '') || (prefilledMall && prefilledMall !== lock.mallId)) throw new Error('当前店铺与已核对的操作范围不一致');
-      const plan = await refreshPlan(lock.mallId);
-      activeConfig = {...settings, plan};
-      state.mallId = plan.mallId;
+      let trafficConfirmedSuccess = [];
+      if (mode !== 'stop') {
+        // Imports and other tabs use the same lock. Read protections only after owning it.
+        const saved = await chrome.storage.local.get(['trafficPending','trafficPendingQueue','trafficConfirmedSuccess']);
+        trafficConfirmedSuccess = saved.trafficConfirmedSuccess || [];
+        const unresolved = saved.trafficPending || (saved.trafficPendingQueue || [])[0];
+        if (unresolved) throw new Error('上次提交的SPU ' + unresolved.id + '结果未确认。请先人工核实，再使用面板里的“已核实”按钮解除记录。');
+        if (!/^[1-9]\d{0,39}$/.test(lock.mallId || '') || (prefilledMall && prefilledMall !== lock.mallId)) throw new Error('当前店铺与已核对的操作范围不一致');
+        const plan = await refreshPlan(lock.mallId);
+        activeConfig = {...settings, plan};
+      } else {
+        if (!/^[1-9]\d{0,39}$/.test(lock.mallId || '')) throw new Error('当前店铺与已核对的操作范围不一致');
+        activeConfig = {...settings, mode:'stop'};
+      }
+      state.mallId = lock.mallId;
       state.mode = mode;
       state.consecutiveUnknown = 0;
       state.isolatedTimeouts = 0;
       state.lastOutcomeDebug = null;
-      state.successful = new Set(trafficConfirmedSuccess.filter(item => Date.parse(item.expiresAt) > Date.now()).map(item => item.key));
-      state.successfulSpus = new Set(trafficConfirmedSuccess.filter(item => Date.parse(item.expiresAt) > Date.now()).map(item => item.id));
+      state.successful = new Set(mode === 'stop' ? [] : trafficConfirmedSuccess.filter(item => Date.parse(item.expiresAt) > Date.now()).map(item => item.key));
+      state.successfulSpus = new Set(mode === 'stop' ? [] : trafficConfirmedSuccess.filter(item => Date.parse(item.expiresAt) > Date.now()).map(item => item.id));
       state.attempted = new Set();
       await chrome.storage.local.set({trafficConfig: settings});
       state.running = true; host.dataset.trafficRunning = 'true'; state.stop = false; state.paused = false; state.committed = false;
@@ -711,16 +918,16 @@
       $('settings').disabled = true; $('startActions').classList.add('hidden'); $('runActions').classList.remove('hidden'); $('progress').classList.add('running'); $('pause').textContent = '暂停';
       $('miniPause').textContent = '暂停'; $('miniActions').classList.remove('hidden');
       $('workerSummary').classList.add('hidden'); $('workerSummary').textContent = '';
-      if (mode === 'apply') { host.dataset.operating = 'true'; $('wrap').classList.add('collapsed'); }
+      if (mode === 'apply' || mode === 'stop') { host.dataset.operating = 'true'; $('wrap').classList.add('collapsed'); }
       else delete host.dataset.operating;
       heartbeat = setInterval(async () => {
         try { const result = await chrome.runtime.sendMessage({trafficLock: 'heartbeat', runId}); if (!result?.ok) { state.stop = true; log('运行锁失效，任务停止', 'failed'); } }
         catch { state.stop = true; }
       }, 15000);
-      log(mode === 'scan' ? '仅扫描开始，不打开商品窗口' : '批量开启开始 · 生效活动价 + ¥' + R.money(activeConfig.markupCents) + ' · 持续14天');
-      const collectCandidates = mode === 'apply' && activeConfig.concurrency >= 2;
+      log(mode === 'scan' ? '仅扫描开始，不打开商品窗口' : mode === 'stop' ? '批量关闭开始 · 直接处理当前筛选列表' : '批量开启开始 · 生效活动价 + ¥' + R.money(activeConfig.markupCents) + ' · 持续14天');
+      const collectCandidates = (mode === 'apply' || mode === 'stop') && activeConfig.concurrency >= 2;
       const candidates = [], candidateSpus = new Set();
-      const summary = await globalThis.TrafficScanOnly.run(activeConfig, {gate,prefilledSpus,allowCompletedRemoval:mode==='apply'&&!collectCandidates,completedCount:()=>state.counts.success + state.isolatedTimeouts,
+      const summary = await globalThis.TrafficScanOnly.run(activeConfig, {gate,mode,prefilledSpus:mode === 'stop' ? undefined : prefilledSpus,allowCompletedRemoval:mode==='stop'||mode==='apply'&&!collectCandidates,completedCount:()=>state.counts.success + state.isolatedTimeouts,
         onLoading: ({message}) => { state.step=message;setStatus(message+' · 等待页面，无额外请求'); },
         onScope: scope => { state.scanScope = scope; log('本轮范围：共' + scope.total + '条，每页' + scope.pageSize + '条，预计' + scope.pageCount + '页；末页' + scope.lastPageExpected + '条'); },
         onProgress: ({page, expected, observed, percent}) => { state.step = '读取第' + page + '页'; setStatus('正在读取第' + page + '页 · 已识别' + observed + '/' + expected + '条' + (percent === undefined ? '' : ' · 滚动' + percent + '%')); },
@@ -732,20 +939,21 @@
           if (!collectCandidates) state.counts.seen++;
           if (!item.matched) {
             await record(item,'excluded',item.reason,[],false);
-            if (activeConfig.plan.products[item.id]?.allActiveSkusEnrolled === false && item.opportunity) log(item.reason,'failed',item.id);
+            if (activeConfig.plan?.products?.[item.id]?.allActiveSkusEnrolled === false && item.opportunity) log(item.reason,'failed',item.id);
             continue;
           }
           if (mode === 'scan') { await record(item,'candidate',item.reason,[],false); continue; }
           if (collectCandidates) {
             if (state.successful.has(item.key) || state.successfulSpus.has(item.id) || candidateSpus.has(item.id)) {
-              await record(item,'skipped','SPU 已在本轮去重或有14天成功保护',[],false);
+              await record(item,'skipped',mode === 'stop' ? 'SPU 已在本轮去重' : 'SPU 已在本轮去重或有14天成功保护',[],false);
             } else {
               candidates.push(item); candidateSpus.add(item.id);
             }
             continue;
           }
           await gate();
-          await applyOne(products[index]);
+          if (mode === 'stop') await stopProduct(products[index]);
+          else await applyOne(products[index]);
         }
         refreshCounts();
         log('第' + page.current + '页读取' + coverage.scanned + '/' + coverage.expected + '条，新增' + coverage.uniqueAdded + '件，跨页重复' + coverage.duplicate + '件，新增符合' + coverage.matched + '件');
@@ -756,7 +964,10 @@
       log('已扫描至最后一页');
       if (collectCandidates && candidates.length) {
         await gate();
-        if (candidates.length === 1 || !await runParallel(candidates)) await applySingleCandidates(candidates);
+        if (candidates.length === 1 || !await runParallel(candidates)) {
+          if (mode === 'stop') await stopSingleCandidates(candidates);
+          else await applySingleCandidates(candidates);
+        }
       }
       setStatus((mode === 'scan' ? '扫描完成' : '处理完成') + ' · 读取' + state.counts.read + '件，符合' + state.counts.matched + '件，已处理' + state.counts.seen + '件，成功' + state.counts.success + '件，失败' + state.counts.failed + '件，待核实' + state.counts.unknown + '件');
     } catch (error) {
@@ -774,8 +985,8 @@
       if (acquired) { try { await chrome.runtime.sendMessage({trafficLock: 'release', runId}); } catch {} }
       $('settings').disabled = false; $('startActions').classList.remove('hidden'); $('runActions').classList.add('hidden'); $('progress').classList.remove('running');
       $('miniActions').classList.add('hidden');
-      if (mode === 'apply') $('wrap').classList.remove('collapsed');
-      try { await pendingNotice(); } finally { state.starting = false; }
+      if (mode === 'apply' || mode === 'stop') $('wrap').classList.remove('collapsed');
+      try { if (mode !== 'stop') await pendingNotice(); } finally { state.starting = false; }
     }
   }
   async function pendingNotice() {
@@ -824,7 +1035,7 @@
     }
     $('status').after(box);
   }
-  globalThis.__temuTrafficAssistant = {version,show() {
+  globalThis.__temuTrafficAssistant = {version,cleanupStop,show() {
     delete host.dataset.trafficDismissed;
     host.style.display = '';
     if (!state.worker) {
@@ -847,7 +1058,7 @@
     if(patch.trafficLastRun){const saved=patch.trafficLastRun;state.records=saved.records||[];state.logs=saved.logs||[];state.counts={...state.counts,...saved.counts};state.coverage=saved.coverage||[];state.scanScope=saved.scanScope||null;runId=saved.runId;activeConfig=saved.config?R.validate(saved.config):loadedConfig;refreshCounts();setStatus('已导入历史记录 · 任务未运行');}
     await pendingNotice();
   });
-  $('start').onclick = () => run('apply'); $('scan').onclick = () => run('scan');
+  $('start').onclick = () => run('apply'); $('scan').onclick = () => run('scan'); $('batchStop').onclick = () => run('stop');
   const forwardControl = action => {
     if (state.parallel) trafficMessage('TRAFFIC_PARALLEL_CONTROL',{action}).catch(error => { $('errors').textContent = error.message; });
   };
@@ -904,7 +1115,9 @@
   $('refreshPlan').onclick = () => { if (!state.running && !state.starting && !state.prefilling) void refreshPlan(prefilledMall).catch(() => {}); };
   $('exportResults').onclick = () => {
     const rows = [['运行ID', '页码', '商品ID(goodsId)', 'SPU ID', '商品', '类目', '活动标签', '结果', '原因', '规格目标价CNY', '规格活动价CNY', '时间UTC']];
-    const labels = {success: '加速成功', failed: '失败跳过', unknown: '待人工核实', excluded: '不匹配', candidate: '符合列表筛选（未核验SKU）', skipped: '已成功过，跳过'};
+    const labels = state.mode === 'stop'
+      ? {success:'关闭成功', failed:'异常跳过', skipped:'跳过', excluded:'无需关闭', unknown:'异常跳过', candidate:'跳过'}
+      : {success: '加速成功', failed: '失败跳过', unknown: '待人工核实', excluded: '不匹配', candidate: '符合列表筛选（未核验SKU）', skipped: '已成功过，跳过'};
     for (const item of state.records) {
       const prices = item.prices || [];
       const targets = prices.map(x => x.spec + '=' + x.price).join('; ');
@@ -912,7 +1125,7 @@
       rows.push([item.runId,item.page,item.goodsId,item.id,item.title,item.category,item.tags,
         labels[item.result],item.reason,targets,activities,item.time]);
     }
-    download('temu-加速结果-' + stamp() + '.csv', '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+    download((state.mode === 'stop' ? 'temu-批量关闭加速结果-' : 'temu-加速结果-') + stamp() + '.csv', '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
   };
   $('diagnose').onclick = () => {
     try {
@@ -932,7 +1145,7 @@
     } catch (error) { $('errors').textContent = error.message; }
   };
   populate(R.defaults);
-  $('start').disabled = true; $('scan').disabled = true;
+  $('start').disabled = true; $('scan').disabled = true; $('batchStop').disabled = true;
   const panelReady = chrome.storage.local.get(['trafficConfig', 'trafficLastRun', 'trafficConfirmedSuccess']).then(async data => {
     if (data.trafficConfig) { try { populate(data.trafficConfig); } catch {} }
     for (const item of data.trafficConfirmedSuccess || []) if (Date.parse(item.expiresAt) > Date.now()) state.successful.add(item.key);
@@ -946,6 +1159,7 @@
       state.counts.failed = state.records.filter(record => record.result === 'failed').length;
       state.counts.unknown = state.records.filter(record => record.result === 'unknown').length;
       runId = data.trafficLastRun.runId; activeConfig = loadedConfig;
+      if (data.trafficLastRun.mode) state.mode = data.trafficLastRun.mode;
       state.lastOutcomeDebug = R.sanitizeOutcomeDebug(data.trafficLastRun.lastOutcomeDebug);
       refreshCounts();
       state.coverage = data.trafficLastRun.coverage || []; state.scanScope = data.trafficLastRun.scanScope || null; state.lastError = data.trafficLastRun.lastError || null; state.step = data.trafficLastRun.step || '';

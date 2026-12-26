@@ -100,6 +100,13 @@
     if (entry.allActiveSkusEnrolled !== true) return {ok: false, reason: '存在未报活动规格（' + (entry.missingActivitySpecs || []).join('、') + '），已安全跳过'};
     return {ok: true, reason: '工作台命中生效活动（' + ((entry.activityNames || []).join(' / ') || '已报名') + '），开启前逐SKU按活动价+' + money(config.markupCents) + '元核验'};
   }
+  // Closing is driven entirely by the seller's current filtered list. It has
+  // no dependency on the workbench activity-price plan or its protections.
+  function matchStopProduct(product) {
+    if (!validId(product?.id)) return {ok: false, reason: '未识别唯一SPU ID'};
+    if (!product?.canStop) return {ok: false, reason: '当前商品没有可关闭的流量加速入口'};
+    return {ok: true, reason: '当前商品存在流量加速关闭入口'};
+  }
   const validPrice = value => Number.isSafeInteger(value) && value > 0;
   function pricePlan(skus, config, product) {
     if (!skus.length) throw new Error('未识别到SKU价格行');
@@ -177,7 +184,7 @@
       lastResHasMsg: value.lastResHasMsg === true
     };
   }
-  const api = {normalize, spec, skuKey, cents, money, defaults, validate, matchSkuToPlan, matchProduct, pricePlan,
+  const api = {normalize, spec, skuKey, cents, money, defaults, validate, matchSkuToPlan, matchProduct, matchStopProduct, pricePlan,
     pendingEntries, pendingPatch, unknownLimitReached, unknownLimitMessage, sanitizeOutcomeDebug};
   root.TrafficRules = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
