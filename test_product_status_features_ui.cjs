@@ -330,10 +330,10 @@ test('product search accepts pasted mixed IDs, space-separated SPUs and a full t
 
 test('in-sale traffic action follows selected SPUs, otherwise the filtered enrollment and switch states', async t => {
   const rows = [
-    {...products[0],activityStatus:'enrolled',activityStatusLabel:'已报名'},
+    {...products[0],activityStatus:'enrolled',hasLiveActivity:true,activityStatusLabel:'已报名'},
     products[1],
     {...products[2],activityStatus:'enrolled',activityStatusLabel:'已报名',acceleratorSwitchStatus:'unknown'},
-    products[3],
+    {...products[3],activityStatus:'enrolled',hasLiveActivity:false,activityOnlyScheduled:true,activityStatusLabel:'已报名（待生效）'},
   ];
   const {page,errors,writes} = await openPage(t,{trafficBridge:true,statusFixtures:{[mall]:{products:rows}}});
   const button = count => page.getByRole('button',{name:'一键去开流量加速器（'+count+'）',exact:true});

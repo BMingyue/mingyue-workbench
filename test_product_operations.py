@@ -1236,6 +1236,84 @@ class ProductOperationsTests(unittest.TestCase):
         self.assertEqual(row["skus"][0]["activities"], [])
         self.assertEqual(row["activityStatus"], "unknown")
 
+    def test_scheduled_exit_review_is_not_live_and_excluded_from_alerts_and_accelerator_plan(self):
+        patrol_health.init(self.db)
+        now = datetime.fromisoformat(self.captured)
+        future_start = (now + timedelta(days=5)).isoformat()
+        future_end = (now + timedelta(days=30)).isoformat()
+        past_start = (now - timedelta(days=2)).isoformat()
+        soon_end = (now + timedelta(days=2)).isoformat()
+        self.upload([
+            self.product("100001", "200001", "300001", specification="M", declaredPrice=30),
+            self.product("100002", "200002", "300002", specification="L", declaredPrice=30),
+            self.product("100003", "200003", "300003", specification="XL", declaredPrice=30),
+            self.product("100004", "200004", "300004", specification="2XL", declaredPrice=30),
+        ])
+        self.upload([
+            # 100001: unstarted scheduled activity only
+            self.activity(enrollId="500001", spuId="100001", skcId="200001", skuId="300001",
+                          activityName="1月清仓", statusKey="scheduled", sessionStatus=1,
+                          sessionStartTime=future_start, sessionEndTime=future_end, activityPrice=17.93),
+            # 100002: unstarted scheduled activity under exit review (matches real SPU 52376284157)
+            self.activity(enrollId="500002", spuId="100002", skcId="200002", skuId="300002",
+                          activityName="1月清仓", statusKey="exit_review", sessionStatus=1,
+                          cancelReviewStatus=1, sessionStartTime=future_start, sessionEndTime=future_end,
+                          activityPrice=17.93, remainingStock=5),
+            # 100003: currently live activity under exit review
+            self.activity(enrollId="500003", spuId="100003", skcId="200003", skuId="300003",
+                          activityName="当期清仓", statusKey="exit_review", sessionStatus=2,
+                          cancelReviewStatus=1, sessionStartTime=past_start, sessionEndTime=soon_end,
+                          activityPrice=18.50, remainingStock=5),
+            # 100004: live activity (25.00) + cheaper future scheduled activity (18.00)
+            self.activity(enrollId="500004", spuId="100004", skcId="200004", skuId="300004",
+                          activityName="当期8折", statusKey="active", sessionStatus=2,
+                          sessionStartTime=past_start, sessionEndTime=soon_end, activityPrice=25.00),
+            self.activity(enrollId="500005", spuId="100004", skcId="200004", skuId="300004",
+                          activityName="1月6折", statusKey="scheduled", sessionStatus=1,
+                          sessionStartTime=future_start, sessionEndTime=future_end, activityPrice=18.00),
+        ], kind="activities")
+        self.upload([
+            self.boost(spuId="100001", status="disabled"),
+            self.boost(spuId="100002", status="disabled"),
+            self.boost(spuId="100003", status="disabled"),
+            self.boost(spuId="100004", status="disabled"),
+        ], kind="accelerators", complete=False)
+
+        st = product_operations.state(self.connect, "123", now=now)
+        by_spu = {p["spuId"]: p for p in st["products"]}
+        # 100001 & 100002: not live, only scheduled
+        for spu in ("100001", "100002"):
+            self.assertFalse(by_spu[spu]["hasLiveActivity"])
+            self.assertTrue(by_spu[spu]["activityOnlyScheduled"])
+            self.assertEqual(by_spu[spu]["activityStatusLabel"], "已报名（待生效）")
+        self.assertEqual(by_spu["100002"]["skus"][0]["activities"][0]["status"], "exit_review")
+        self.assertFalse(by_spu["100002"]["skus"][0]["activities"][0]["isLive"])
+        self.assertTrue(by_spu["100002"]["skus"][0]["activities"][0]["isScheduled"])
+        # 100003: live exit_review
+        self.assertTrue(by_spu["100003"]["hasLiveActivity"])
+        self.assertFalse(by_spu["100003"]["activityOnlyScheduled"])
+        self.assertTrue(by_spu["100003"]["skus"][0]["activities"][0]["isLive"])
+
+        # Patrol health anomalies: ONLY 100003 & 100004 trigger 有活动无加速器; 100001 & 100002 must NOT!
+        alerts = {a["spuId"]: a["reasons"] for a in patrol_health.health_anomalies(self.connect, "123", data=st, now=now)}
+        self.assertNotIn("100001", alerts)
+        self.assertNotIn("100002", alerts)
+        self.assertEqual(alerts["100003"], ["有活动无加速器"])
+        self.assertEqual(alerts["100004"], ["有活动无加速器"])
+
+        # If accelerator IS enabled on 100002 (scheduled exit_review), alert 活动未生效却有加速器!
+        self.upload([self.boost(spuId="100002", status="enabled")], kind="accelerators", complete=False)
+        st2 = product_operations.state(self.connect, "123", now=now)
+        alerts2 = {a["spuId"]: a["reasons"] for a in patrol_health.health_anomalies(self.connect, "123", data=st2, now=now)}
+        self.assertEqual(alerts2["100002"], ["活动未生效却有加速器"])
+
+        # Traffic accelerator plan: excludes 100001 & 100002; uses LIVE price (2500) & name for 100004!
+        plan = product_operations.traffic_accelerator_plan(self.connect, "123", now=now)
+        self.assertEqual(set(plan["products"]), {"100003", "100004"})
+        self.assertEqual(plan["products"]["100004"]["skus"][0]["enrolledActivityPriceCents"], 2500)
+        self.assertEqual(plan["products"]["100004"]["skus"][0]["activityNames"], ["当期8折"])
+        self.assertEqual(plan["products"]["100004"]["activityNames"], ["当期8折"])
+
 
 if __name__ == "__main__":
     unittest.main()

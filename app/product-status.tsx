@@ -277,7 +277,7 @@ export default function ProductStatus({preferredMall='',clientId='',mode='produc
   joinDates,joinStart,joinEnd,priceBucket,minPrice,maxPrice,onlyHot,onlyLowStock]),row=>String(row.spuId));
  const selected=batch.selectedRows.map(row=>String(row.spuId));
  const trafficEntry=useTrafficAcceleratorEntry(!showSync&&pool==='on_sale'&&data?.mallId===mall?mall:'',
-  selected.length?selected:rows.filter(row=>row.activityStatus==='enrolled'&&row.acceleratorSwitchStatus!=='enabled')
+  selected.length?selected:rows.filter(row=>row.activityStatus==='enrolled'&&row.hasLiveActivity!==false&&row.acceleratorSwitchStatus!=='enabled')
    .map(row=>String(row.spuId)));
  const canBatch=pool==='on_sale'&&data?.mallId===mall&&!!data?.categoryConfig;
  function openPriceAdjustment(){

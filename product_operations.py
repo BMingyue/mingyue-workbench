@@ -127,6 +127,12 @@ def _parse_stock_count(value):
     return value if type(value) is int and 0 <= value <= 10_000_000 else None
 
 
+def _is_scheduled_activity(row, now=None):
+    now = now or datetime.now(timezone.utc)
+    start = _time(row.get("sessionStartTime"))
+    return bool((start and start > now) or str(row.get("sessionStatus")) == "1" or row.get("statusKey") == "scheduled")
+
+
 def activity_state(row, now=None):
     now = now or datetime.now(timezone.utc)
     if str(row.get("cancelReviewStatus")) == "3" or row.get("statusKey") in {"cancelled", "rejected", "exited"}:
@@ -137,8 +143,7 @@ def activity_state(row, now=None):
     status = row.get("statusKey")
     session = str(row.get("sessionStatus"))
     exit_review = str(row.get("cancelReviewStatus")) == "1" or status == "exit_review"
-    start = _time(row.get("sessionStartTime"))
-    if (start and start > now) or session == "1" or status == "scheduled":
+    if _is_scheduled_activity(row, now):
         return "exit_review" if exit_review else "scheduled"
     if exit_review or session == "2" or status == "active":
         if _parse_stock_count(row.get("remainingStock")) == 0:
@@ -797,7 +802,11 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
     for row in activities:
         key = tuple(str(row.get(k) or "") for k in ("spuId", "skcId", "skuId"))
         state_key = activity_state(row, now)
+        scheduled_row = _is_scheduled_activity(row, now)
+        is_live = state_key == "active" or (state_key == "exit_review" and not scheduled_row)
+        is_scheduled = state_key == "scheduled" or (state_key == "exit_review" and scheduled_row)
         row.update(status=state_key, statusLabel=ACTIVITY_LABELS[state_key],
+                   isLive=is_live, isScheduled=is_scheduled,
                    freshness=freshness(row["_captured"], now))
         by_sku.setdefault(key, []).append(row)
     by_spu_boost = {}
@@ -928,9 +937,9 @@ def state(connect, mall_id, now=None, *, include_tracking=True, spu_id=None, ref
             trash.append(rejected)
             continue
         linked = [a for sku in active_skus for a in sku["activities"]]
-        live_activities = [a for a in linked if a["status"] in {"active", "exit_review"}]
+        live_activities = [a for a in linked if a["isLive"]]
         sold_out_activities = [a for a in linked if a["status"] == "sold_out"]
-        scheduled_activities = [a for a in linked if a["status"] == "scheduled"]
+        scheduled_activities = [a for a in linked if a["isScheduled"]]
         current_activities = [a for a in linked if a["status"] in CURRENT_ACTIVITY_STATES]
         item["hasLiveActivity"] = bool(live_activities)
         item["activitySoldOut"] = bool(sold_out_activities and not live_activities)
@@ -1099,18 +1108,22 @@ def traffic_accelerator_plan(connect, mall_id, now=None):
     products = {}
     ready = 0
     for product in current["products"]:
-        if product["saleStatus"] != "on_sale" or product["activityStatus"] != "enrolled":
+        if (product["saleStatus"] != "on_sale"
+                or product["activityStatus"] != "enrolled"
+                or not product.get("hasLiveActivity")):
             continue
         skus = []
         missing = []
         for sku in product["skus"]:
             if is_unjoined_sku(sku):
                 continue
-            price = sku["enrolledActivityPriceCents"]
+            live_rows = [a for a in sku["activities"] if a.get("isLive")]
+            price = min((parsed for row in live_rows if row.get("currency") == "CNY"
+                         and (parsed := price_review.parse_cents(row.get("activityPrice")))), default=None)
             if price is None:
                 missing.append(sku["specification"] or f'SKU {sku["skuId"]}')
             names = sorted({a.get("activityName") or a.get("activityTypeName") or a["enrollId"]
-                            for a in sku["activities"] if a["status"] in CURRENT_ACTIVITY_STATES})
+                            for a in live_rows})
             skus.append({
                 **{field: sku[field] for field in ("skuId", "skcId", "specification")},
                 "declaredPriceCents": (price_review.parse_cents(sku["declaredPrice"])
@@ -1119,9 +1132,11 @@ def traffic_accelerator_plan(connect, mall_id, now=None):
             })
         all_enrolled = bool(skus) and not missing
         ready += all_enrolled
+        live_names = sorted({name for sku in skus for name in sku["activityNames"]})
         products[product["spuId"]] = {
             **{field: product[field] for field in ("spuId", "skcIds", "categoryName", "activityStatus",
-                                                  "activityNames", "acceleratorSwitchStatus")},
+                                                  "acceleratorSwitchStatus")},
+            "activityNames": live_names or list(product.get("activityNames") or []),
             "activeSkuCount": len(skus), "enrolledSkuCount": len(skus) - len(missing),
             "allActiveSkusEnrolled": all_enrolled, "missingActivitySpecs": missing, "skus": skus,
         }

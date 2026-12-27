@@ -93,18 +93,25 @@ class PatrolHealthTests(unittest.TestCase):
         self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'],
                          ['活动库存已售罄（仅待生效场次）', '活动记录过期/可能误报'])
 
-    def test_only_scheduled_keeps_pending_and_legacy_accelerator_checks(self):
+    def test_only_scheduled_alerts_only_when_accelerator_enabled_and_never_no_accel(self):
         self.product.update(activityStatus='enrolled', hasLiveActivity=False, activityOnlyScheduled=True,
                             strategy={'presetMatched': True, 'minActivityPrice': 10,
                                       'hasBoostPriceBelowFloorOrActivity': True})
-        for boost, reason in [('enabled', '活动未生效却有加速器'), ('disabled', '有活动无加速器'),
-                              ('unknown', '加速器状态无法确认')]:
+        self.product['acceleratorStatus'] = 'enabled'
+        self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'], ['活动未生效却有加速器'])
+        for boost in ('disabled', 'eligible', 'max_eligible', 'unknown'):
             with self.subTest(boost=boost):
                 self.product['acceleratorStatus'] = boost
-                self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'], [reason])
-        self.product['fluxNewProductPending'] = True
+                self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.product.update(acceleratorStatus='disabled', activityFreshness={'stale': True})
+        self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'], ['活动记录过期/可能误报'])
+        self.product.update(activityFreshness={'stale': False}, fluxNewProductPending=True, acceleratorStatus='enabled')
         self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
         self.product.update(fluxNewProductPending=False, activityOnlyScheduled=False, acceleratorStatus='enabled')
+        self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'], ['无活动却有加速器'])
+        self.product['acceleratorStatus'] = 'disabled'
+        self.assertEqual(patrol.health_anomalies(self.connect, '123'), [])
+        self.product['acceleratorStatus'] = 'enabled'
         del self.product['hasLiveActivity']
         self.assertEqual(patrol.health_anomalies(self.connect, '123')[0]['reasons'],
                          ['加速器申报价异常（低于活动价或底线）'])
@@ -756,6 +763,28 @@ class PatrolHealthTests(unittest.TestCase):
         low_again = {'skuId': '91', 'skcId': '81', 'availableStock': 6}
         self.product.update(minAvailableStock=6, skus=[low_again], lowStockSkus=[low_again])
         self.assertFalse(patrol.inventory_alerts(self.connect, '123')['items'][0]['cleared'])
+
+    def test_expiry_monitoring_ignores_scheduled_exit_review_but_keeps_live_exit_review(self):
+        now = datetime(2026, 12, 27, 17, 0, tzinfo=patrol.SHANGHAI)
+        soon = (now + timedelta(hours=20)).isoformat()
+        scheduled_exit = {
+            **self.product, 'spuId': '10', 'activityStatus': 'enrolled',
+            'hasLiveActivity': False, 'activityOnlyScheduled': True, 'acceleratorStatus': 'disabled',
+            'skus': [{'skcId': '101', 'skuId': '102', 'activities': [{
+                'activityName': '未开始1月清仓', 'status': 'exit_review',
+                'isLive': False, 'isScheduled': True, 'sessionEndTime': soon,
+            }]}],
+        }
+        live_exit = {
+            **self.product, 'spuId': '20', 'activityStatus': 'enrolled',
+            'hasLiveActivity': True, 'activityOnlyScheduled': False, 'acceleratorStatus': 'disabled',
+            'skus': [{'skcId': '201', 'skuId': '202', 'activities': [{
+                'activityName': '进行中清仓', 'status': 'exit_review',
+                'isLive': True, 'isScheduled': False, 'sessionEndTime': soon,
+            }]}],
+        }
+        result = patrol.expiry_monitoring(self.connect, '123', data={'products': [scheduled_exit, live_exit]}, now=now)
+        self.assertEqual([item['spuId'] for item in result['items']], ['20'])
 
 
 if __name__ == '__main__':

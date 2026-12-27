@@ -225,8 +225,9 @@ def health_anomalies(connect, mall_id, data=None, now=None):
                 if boost == 'enabled':
                     reasons.append('无活动却有加速器')
                 reasons.append('活动库存已售罄（仅待生效场次）')
-            elif not has_live and only_scheduled and boost == 'enabled':
-                reasons.append('活动未生效却有加速器')
+            elif not has_live:
+                if boost == 'enabled':
+                    reasons.append('活动未生效却有加速器' if only_scheduled else '无活动却有加速器')
             elif product.get('fluxNewProductPending') is not True:
                 if boost == 'unknown':
                     reasons.append('加速器状态无法确认')
@@ -831,7 +832,13 @@ def expiry_monitoring(connect, mall_id, data=None, now=None):
         current_rows = []
         for activity in activities:
             end_dt = _expiry_time(activity.get('sessionEndTime'))
-            if end_dt and activity.get('status') in {'active', 'exit_review', 'sold_out'}:
+            status = activity.get('status')
+            is_current = (
+                activity.get('isLive') is True
+                or (activity.get('isLive') is None and status in {'active', 'exit_review'})
+                or status == 'sold_out'
+            )
+            if end_dt and is_current:
                 current_rows.append((end_dt, activity))
         if current_rows:
             current_end = max(row[0] for row in current_rows)
