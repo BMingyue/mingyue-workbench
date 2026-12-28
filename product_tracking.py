@@ -413,6 +413,8 @@ def _badge(product, sales, complete, today, settings, mark):
             "todayOrders": _count(sales, today), "yesterdayOrders": _count(sales, today - DAY),
             "orders3d": sum(_count(sales, d) for d in _window(today, 3)),
             "orders7d": sum(row.rows for row in week_sales),
+            "orders14d": sum(_count(sales, d) for d in _window(today, 14)),
+            "orders30d": sum(_count(sales, d) for d in _window(today, 30)),
             "units7d": sum(row.units for row in week_sales),
             "gmv7d": _money(sum((row.amount for row in week_sales), Decimal(0))),
             "totalOrders": sum(row.rows for row in sales.values()),

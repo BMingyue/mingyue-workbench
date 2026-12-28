@@ -7,6 +7,8 @@ const periods = {
   yesterdayOrders: '昨日',
   orders3d: '近3日',
   orders7d: '近7日',
+  orders14d: '近14日',
+  orders30d: '近30日',
   totalOrders: '累计',
 };
 
@@ -66,7 +68,7 @@ export function OrderCountFilter({filter, onChange, error}: {
         <Button variant="ghost" disabled={!min && !max} onClick={() => setRange('', '')}>清空单量</Button>
       </div>
       {error && <small role="alert">{error}</small>}
-      <small className="panelnote">按本地已采集订单统计（北京时间），近3日和近7日含今天。</small>
+      <small className="panelnote">按本地已采集订单统计（北京时间），近3日、近7日、近14日、近30日均含今天。</small>
     </div>
   </fieldset>;
 }

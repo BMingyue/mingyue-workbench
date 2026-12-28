@@ -742,6 +742,35 @@ class ProductTrackingAndInventoryTests(unittest.TestCase):
             self.assertEqual(product_tracking._complete_days(db, self.mall, today),
                              {datetime.fromisoformat(day).date() for day in finalized})
 
+    def test_order_period_windows_include_14d_and_30d_with_exact_beijing_boundaries(self):
+        self._seed_products([
+            {"spuId": "601", "skcId": "6010", "skuId": "60101", "onSale": True},
+            {"spuId": "602", "skcId": "6020", "skuId": "60201", "onSale": True},
+            {"spuId": "603", "skcId": "6030", "skuId": "60301", "onSale": True},
+        ], batch_id="p_periods")
+        # Beijing today is 2026-12-05 (inclusive windows: 3d>=12-03, 7d>=11-29, 14d>=11-22, 30d>=11-06).
+        boundary_days = [
+            "2026-12-05", "2026-12-04", "2026-12-03", "2026-12-02",
+            "2026-11-29", "2026-11-28", "2026-11-22", "2026-11-21",
+            "2026-11-06", "2026-11-05",
+        ]
+        order_rows = [self._order_row(idx, "601", day, 20.0) for idx, day in enumerate(boundary_days, 1)]
+        order_rows.append(self._order_row(99, "602", "2026-11-21", 20.0))
+        self._seed_orders(order_rows, "2026-11-05", "2026-12-05", batch_id="o_periods")
+
+        fields = ("todayOrders", "yesterdayOrders", "orders3d", "orders7d", "orders14d", "orders30d", "totalOrders")
+        expected = {
+            "601": (1, 1, 3, 5, 7, 9, 10),
+            "602": (0, 0, 0, 0, 0, 1, 1),
+            "603": (0, 0, 0, 0, 0, 0, 0),
+        }
+        status_products = {p["spuId"]: p for p in product_operations.state(self.connect, self.mall, now=self.now)["products"]}
+        overview_products = {p["spuId"]: p for p in product_tracking.overview(self.connect, self.mall, now=self.now)["products"]}
+        for source_name, mapping in (("product_status", status_products), ("overview", overview_products)):
+            for spu, want in expected.items():
+                with self.subTest(source=source_name, spu=spu):
+                    self.assertEqual(tuple(mapping[spu][f] for f in fields), want)
+
 
 if __name__ == "__main__":
     unittest.main()

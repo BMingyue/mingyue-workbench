@@ -523,8 +523,11 @@ test('business and platform categories support multiple inclusions, exclusions a
 
 test('order counts combine with category exclusions and reset the batch without selecting missing data', async t => {
   const counts = [0, 6, 1, 6, null];
+  const counts14d = [0, 8, 0, 12, null];
+  const counts30d = [2, 15, 0, 20, null];
   const rows = products.map((item, index) => ({
-    ...item, orders7d:counts[index], yesterdayOrders:index, todayOrders:0, orders3d:index + 1, totalOrders:index + 10,
+    ...item, orders7d:counts[index], orders14d:counts14d[index], orders30d:counts30d[index],
+    yesterdayOrders:index, todayOrders:0, orders3d:index + 1, totalOrders:index + 10,
   }));
   const {page, errors, writes} = await openPage(t, {statusFixtures:{[mall]:{products:rows}}});
   const range = page.getByRole('group', {name:'订单量筛选'});
@@ -534,8 +537,16 @@ test('order counts combine with category exclusions and reset the batch without 
   const list = page.locator('.product-status-list');
   const ids = () => list.locator('tr[data-spu-id]').evaluateAll(rows => rows.map(row=>row.dataset.spuId));
   assert.equal(await period.inputValue(), 'orders7d');
+  assert.deepEqual(await period.locator('option').allTextContents(), ['今日', '昨日', '近3日', '近7日', '近14日', '近30日', '累计']);
   await range.getByRole('button',{name:'零单'}).click();
   assert.deepEqual(await ids(), ['11101']);
+  await period.selectOption('orders14d');
+  assert.deepEqual(await ids(), ['11101', '11103']);
+  await list.getByText('近14日 0 单',{exact:true}).first().waitFor();
+  await period.selectOption('orders30d');
+  assert.deepEqual(await ids(), ['11103']);
+  await list.getByText('近30日 0 单',{exact:true}).waitFor();
+  await period.selectOption('orders7d');
   await range.getByRole('button',{name:'有订单'}).click();
   assert.deepEqual(await ids(), ['11102','11103','11104']);
   await min.fill('6');
@@ -570,7 +581,13 @@ test('order counts combine with category exclusions and reset the batch without 
   assert.deepEqual(await ids(), ['11102','11103']);
   await period.selectOption('todayOrders');
   assert.deepEqual(await ids(), []);
+  await period.selectOption('orders30d');
+  await min.fill('10');
+  await max.fill('');
+  assert.deepEqual(await ids(), ['11102', '11104']);
+  await list.getByText('近30日 15 单',{exact:true}).waitFor();
   await period.selectOption('totalOrders');
+  await min.fill('2');
   await max.fill('');
   assert.equal((await ids()).length, 5);
   await min.fill('12');

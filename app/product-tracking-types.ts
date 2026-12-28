@@ -80,6 +80,8 @@ export interface TrackingProduct {
   yesterdayOrders: number;
   orders3d: number;
   orders7d: number;
+  orders14d: number;
+  orders30d: number;
   units7d: number;
   gmv7d?: number;
   totalOrders: number;
