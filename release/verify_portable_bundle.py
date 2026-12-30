@@ -95,7 +95,7 @@ with sync_playwright() as pw:
         page.locator('.sidebottom-studio-bar').wait_for()
         page.screenshot(path=sys.argv[2],full_page=True)
         page.get_by_role('navigation',name='工作板块').get_by_role('button',name='上新',exact=False).click()
-        page.get_by_role('button',name=__import__('re').compile(r'^后台静默启动 (8030|18030) 服务$')).wait_for()
+        page.get_by_role('button',name=__import__('re').compile(r'^(后台静默启动 (8030|18030) 服务|关闭 (8030|18030))$')).wait_for()
         page.get_by_role('button',name='全部功能',exact=True).click()
         page.locator('button[data-tool="traffic-accelerator"]').click()
         page.get_by_role('heading',name='流量加速器',level=1).wait_for()
