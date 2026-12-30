@@ -23,7 +23,7 @@ All runtime databases, credentials, browser profiles, cookies, and logs stay str
   - Single-product lifecycle tracking with historical trend charts, milestone animations, and a global zero-blur `<dialog>` image preview lightbox.
   - Category-aware pricing presets, multi-tier activity/floor rules, automatic price-review assistant, and batch `.xlsx` price adjustment sheet export (auto-split into 100-row batches).
   - Concurrent browser workflow assistants for traffic boost scanning, batch delisting, site-publish follow-ups, pickup follow-ups, and compliance/qualification uploads.
-- **Cross-Browser Extension (`v0.33.21`) & Native Service Control**
+- **Cross-Browser Extension (`v0.33.22`) & Native Service Control**
   - Manifest V3 extension (`browser_extension/`) supporting **Chrome**, **Edge**, and **Firefox**.
   - Collector Engine V2 with background heartbeat, multi-browser store isolation, auth circuit-breaker protection, and structured progress tracking.
   - Zero-admin-privilege Windows HKCU Native Messaging Host (`native_host.py` / `register_native_host.py`) enabling one-click service restart (`5173` / `18769`) directly from the extension popup.
@@ -139,7 +139,7 @@ Licensed under the [MIT License](LICENSE).
 - **巡店预警与爆品监控**：多店铺聚合健康预警、策略与价格双层监控、商品流量待关注清单、爆品瑞兽台、流量长期加速豁免分区与 21 天老品被动下架识别；支持客服/订单/售后红点实时推送至 Windows 桌面通知。
 - **流量与商品推广数据分析**：支持流量与商品推广（GMV / 花费 / ROAS / 费比）任意日期与昨日近同刻对比、最长 180 天历史补采及双轴组合图表。
 - **商品状态、智能调价与单品全程追踪**：支持全站商品大图灯箱、单品全程指标曲线与天坛里程碑视图、类目与多档价格策略、上新自动核价助手，以及按平台 100 行上限自动分批导出的 `.xlsx` 智能调价表。
-- **三端浏览器扩展（`v0.33.21`）与静默采集引擎 V2**：原生支持 Chrome / Edge / Firefox，内置多路并发流量加速、批量下架、批量催加站、催揽收及本地资质合规助手；支持免管理员权限注册本机 HKCU Native Messaging Host，在扩展弹窗一键查看 `5173`/`18769` 状态或强制重启工作台。
+- **三端浏览器扩展（`v0.33.22`）与静默采集引擎 V2**：原生支持 Chrome / Edge / Firefox，内置多路并发流量加速、批量下架、批量催加站、催揽收及本地资质合规助手；支持免管理员权限注册本机 HKCU Native Messaging Host，在扩展弹窗一键查看 `5173`/`18769` 状态或强制重启工作台。
 - **皓月清风古风护眼界面**：内置 4 套低眩光护眼主题（青岚护眼 / 古卷护眼 / 松烟夜月 / 素月清辉）、全站零毛玻璃低负载渲染、View Transitions 主题切换与青瓷玉兔全局快捷搜索（`Ctrl+K`）。
 - **同事自动生图直连**：已经安装 utomated-image-pure 的新同事无需配置，点击「上新」即可自动发现官方登记目录、运行中的服务和 config.local.json/config.json，适配默认 8030 或自定义 18030 端口，并兼容 120 秒空闲休眠；也可使用 data/studio-dir.txt、data/studio-url.txt 或环境变量 TEMU_IMAGE_STUDIO_DIR / TEMU_IMAGE_STUDIO_URL 覆盖。
 

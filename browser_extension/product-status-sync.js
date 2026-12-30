@@ -432,7 +432,7 @@ async function wbAcceleratorStatusTick(sourceTab, force=false, expectedMall="", 
     const observed=new Map();let pages=0,batches=0;
     let pending=[];
     const pacedCatalog=targetIds.size>=80;
-    let batchSize=pacedCatalog?100:40,offset=0;
+    let batchSize=pacedCatalog?100:40,offset=0,timeoutRetries=0;
     let pendingRows=0;
     while(offset<targets.spuIds.length){
       await guard();
@@ -443,6 +443,16 @@ async function wbAcceleratorStatusTick(sourceTab, force=false, expectedMall="", 
           includeSiteJoinFallback:true,includeRealtimeFlow:false,
           skcIdsBySpu:Object.fromEntries(productIds.map(id=>[id,targets.skcIdsBySpu[id]]))},{readyTimeout:0});
       } catch (error) {
+        const isTimeout=/页面采集超时|页面读取超时|network timeout/i.test(String(error?.message||""));
+        if(isTimeout && timeoutRetries<2){
+          timeoutRetries+=1;
+          if(productIds.length>20)batchSize=productIds.length>40?40:20;
+          await report("流量列表响应较慢，30 秒后按每批 "+batchSize+" 个商品重试（第 "+timeoutRetries+"/2 次）",{
+            current:offset,total:targetIds.size,unit:"个商品",items_collected:offset,items_total:targetIds.size
+          });
+          await waitBetweenBatches(30000);
+          continue;
+        }
         if(productIds.length<=20 || !(error.rateLimited || error.acceleratorBatchTruncated))throw error;
         batchSize=productIds.length>40?40:20;
         const reason=error.rateLimited?"流量列表限流，30 秒后":"流量列表返回不完整，";
@@ -509,6 +519,7 @@ async function wbAcceleratorStatusTick(sourceTab, force=false, expectedMall="", 
       pendingRows=0;
       }
       offset+=productIds.length;
+      timeoutRetries=0;
       const enabled=[...observed.values()].filter(value=>value==="enabled").length,disabled=[...observed.values()].filter(value=>value==="disabled").length;
       await report("全部在售加速器已查询 "+observed.size+" / "+targetIds.size+"：已开启 "+enabled+"，未开启 "+disabled+"，待确认 "+(observed.size-enabled-disabled),
         {current:observed.size,total:targetIds.size,unit:"个商品",items_collected:observed.size,items_total:targetIds.size});

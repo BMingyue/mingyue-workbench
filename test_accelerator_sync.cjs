@@ -28,6 +28,7 @@ function harness(options={}){
    assert.deepEqual(Object.keys(payload.skcIdsBySpu),Array.from(payload.productIds));
    queries++;
    if(options.retryFlag && queries===1)throw Object.assign(Error('Temu 流量列表降级'),{[options.retryFlag]:true});
+   if(options.timeoutAt && options.timeoutAt.includes(queries))throw Error('页面采集超时');
    if(options.queryError&&queries===options.queryError)throw Error('原生查询失败');
    if(options.switchShop)changed=true;
    const rows=payload.productIds.filter(id=>id!==options.missing).map((id,index)=>({...row(id,options.unknown===id?'unknown':options.allDisabled||index%2?'disabled':'enabled'),
@@ -270,4 +271,30 @@ test('native evidence session is mandatory and can only paginate its own US help
  await assert.rejects(context.command({...message,payload:{...message.payload,mallId:'999'}}),/原生请求/);
  context.location=new URL('https://agentseller-us.temu.com/main/flux-analysis');
  await assert.rejects(context.command(message),/独立/);
+});
+
+test('transient batch timeout backs off, steps down batch size, and completes full large catalog', async () => {
+  const ids = Array.from({length: 145}, (_, i) => String(200001 + i));
+  const h = harness({ids, timeoutAt: [2]});
+  await h.run();
+  assert.equal(h.read().acceleratorError, '');
+  const calls = h.calls.filter(c => c.command === 'ACCELERATORS_QUERY');
+  assert.deepEqual(calls.map(c => c.payload.productIds.length), [100, 45, 40, 5]);
+  assert.deepEqual(h.batchDelays, [4000, 30000, 4000]);
+  assert.deepEqual(h.saved.flatMap(s => s.body.rows.map(r => r.spuId)), ids);
+  assert.ok(h.read().acceleratorFinishedAt);
+});
+
+test('repeated timeouts at the same offset stop cleanly after two retries without faking completion', async () => {
+  const ids = Array.from({length: 100}, (_, i) => String(300001 + i));
+  const h = harness({ids, timeoutAt: [1, 2, 3]});
+  await h.run();
+  assert.match(h.read().acceleratorError, /页面采集超时/);
+  assert.equal(h.read().acceleratorFinishedAt, undefined);
+  assert.equal(h.saved.length, 0);
+});
+
+test('wbAutoCall allocates 420s timeout for paced ACCELERATORS_QUERY batches', () => {
+  const autoSource = fs.readFileSync('./browser_extension/workbench-auto.js', 'utf8');
+  assert.match(autoSource, /command==='ACCELERATORS_QUERY'\?420000:/);
 });

@@ -670,18 +670,33 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         ...(kind === "ads" ? {capturedUrl:captured?.requestPath || ""} : {}),
         capturedTrendPayload:captured?.trendPayload || null}},"*");
   };
+  const timeoutMs = Number(message.timeout || 180000);
+  const hardCeilingMs = Math.max(timeoutMs * 2, 600000);
+  const startedAt = Date.now();
+  let timeout = null;
+  const armTimeout = () => {
+    clearTimeout(timeout);
+    const remaining = hardCeilingMs - (Date.now() - startedAt);
+    if (remaining <= 0) {
+      window.removeEventListener("message", onResult);
+      sendResponse({success: false, error: "页面采集超时"});
+      return;
+    }
+    timeout = setTimeout(() => {
+      window.removeEventListener("message", onResult);
+      sendResponse({success: false, error: "页面采集超时"});
+    }, Math.min(timeoutMs, remaining));
+  };
   const fail=error=>{
     clearTimeout(timeout);
     window.removeEventListener("message",onResult);
     sendResponse({success:false,error:String(error?.message || error),...(typeof error?.technicalInfo==="string"?{technicalInfo:error.technicalInfo}:{})});
   };
-  const timeout = setTimeout(() => {
-    window.removeEventListener("message", onResult);
-    sendResponse({success: false, error: "页面采集超时"});
-  }, Number(message.timeout || 180000));
+  armTimeout();
   function onResult(event) {
     if (event.source !== window || event.data?.source !== "mingyue-workbench-page" || event.data?.id !== id) return;
     if (event.data.progress) {
+      armTimeout();
       chrome.runtime.sendMessage({type:"COLLECT_PROGRESS", progress:event.data.progress}).catch(() => {});
       document.dispatchEvent(new CustomEvent("mingyue-collector-progress", {detail:event.data.progress}));
       return;

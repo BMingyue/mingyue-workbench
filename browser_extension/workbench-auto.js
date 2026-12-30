@@ -314,6 +314,7 @@ async function wbPrepareManualSourceTab(tab,force,state){
 }
 async function wbAutoCall(tabId,command,payload={}, {readyTimeout=10000,adsWorker,adsEntry=false}={}){
  const timeout=command==='ACTIVITIES'?1020000:['PRODUCTS','ADS_REPORTS','ORDERS','MONEY'].includes(command)?600000:
+  command==='ACCELERATORS_QUERY'?420000:
   command==='ADS_AUTH_STATUS'?25000:['VERIFY_SELLER_SHOP','ADS_SELECT_US','ADS_SELECT_SHOP'].includes(command)?15000:180000;
  const ownership=wbLiveSilentTabs.get(tabId),track=ownership?.track;
  const suppressAuthTrip=ownership?.isolateAuth;
