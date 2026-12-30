@@ -794,7 +794,10 @@ class Handler(BaseHTTPRequestHandler):
   if url.path=='/api/colleague-browser':
    import colleague_browser
    return self.reply(colleague_browser.status(DATA))
-  if url.path=='/api/image-studio/status': return self.reply(image_studio_bridge.status())
+  if url.path=='/api/image-studio/status':
+   query=parse_qs(url.query,keep_blank_values=True)
+   truthy=lambda name: query.get(name,[''])[0].strip().lower() in ('1','true','yes','on')
+   return self.reply(image_studio_bridge.status(force=truthy('force'), wake=truthy('wake')))
   if url.path=='/api/state':
    return self._state_cached([(key, values[0]) for key, values in parse_qs(url.query).items()])
   if url.path=='/api/collector/control': return self._collector_control()

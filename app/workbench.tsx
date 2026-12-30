@@ -246,6 +246,9 @@ function WorkbenchContent() {
   const [serverVersion, setServerVersion] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [studioOnline, setStudioOnline] = useState<boolean | null>(null);
+  const [studioPort, setStudioPort] = useState(8030);
+  const [studioSleeping, setStudioSleeping] = useState(false);
+  const [studioState, setStudioState] = useState('offline');
   const [studioBusy, setStudioBusy] = useState(false);
   const [clockText, setClockText] = useState('');
   const [patrolSummary, setPatrolSummary] = useState<PatrolSummary | null>(null);
@@ -281,8 +284,11 @@ function WorkbenchContent() {
       const value = await response.json() as Row;
       if (!response.ok) throw Error(value.error || '上新工作台操作失败');
       setStudioOnline(Boolean(value.online));
+      if (typeof value.port === 'number') setStudioPort(value.port);
+      setStudioSleeping(Boolean(value.sleeping));
+      setStudioState(String(value.state || (value.online ? 'online' : 'offline')));
       mingyueToast({
-        title: value.message || (online ? '已关闭上新工作台（18030）' : '已开启上新工作台（18030）'),
+        title: value.message || (online ? `已关闭上新工作台（${value.port || studioPort}）` : `已开启上新工作台（${value.port || studioPort}）`),
         tone: 'jade',
         seal: '图',
       });
@@ -293,7 +299,7 @@ function WorkbenchContent() {
     } finally {
       setStudioBusy(false);
     }
-  }, [studioBusy, studioOnline]);
+  }, [studioBusy, studioOnline, studioPort]);
   const sectionId = sectionForTab(tab);
   const landscape = landscapeForTool(sectionId, tab);
   const currentSection = sections.find(section => section.id === sectionId)!;
@@ -345,10 +351,13 @@ function WorkbenchContent() {
     const probeStudio = async () => {
       if (document.hidden) return;
       try {
-        const res = await fetch('/api/image-studio/status', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+        const res = await fetch('/api/image-studio/status?wake=0', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
         if (active && res.ok) {
           const val = (await res.json()) as Row;
           setStudioOnline(Boolean(val.online));
+          if (typeof val.port === 'number') setStudioPort(val.port);
+          setStudioSleeping(Boolean(val.sleeping));
+          setStudioState(String(val.state || (val.online ? 'online' : 'offline')));
         }
       } catch {}
     };
@@ -356,10 +365,7 @@ function WorkbenchContent() {
       void probeStudio();
       return () => { active = false; };
     }
-    if (!studioOnline) {
-      return () => { active = false; };
-    }
-    const timer = window.setInterval(probeStudio, 60000);
+    const timer = window.setInterval(probeStudio, 45000);
     document.addEventListener('visibilitychange', probeStudio);
     return () => { active = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', probeStudio); };
   }, [studioOnline]);
@@ -956,7 +962,7 @@ function WorkbenchContent() {
                   上新工作台
                 </span>
                 <strong className="sidebottom-studio-sub">
-                  18030 · {studioOnline ? '已开启' : studioOnline === false ? '已关闭' : '检测中'}
+                  {studioPort} · {studioSleeping ? '休眠待命' : studioOnline ? '已开启' : studioState === 'foreign_port' ? '端口占用' : studioOnline === false ? '已关闭' : '检测中'}
                 </strong>
               </button>
               <button
@@ -964,8 +970,8 @@ function WorkbenchContent() {
                 className={'sidebottom-studio-toggle' + (studioOnline === true ? ' is-online' : '')}
                 onClick={() => void toggleStudio()}
                 disabled={studioBusy}
-                aria-label={studioOnline === true ? '关闭上新工作台 18030' : '开启上新工作台 18030'}
-                title={studioOnline === true ? '关闭 18030 服务释放 CPU 与内存' : '后台启动 18030 上新工作台'}
+                aria-label={studioOnline === true ? `关闭上新工作台 ${studioPort}` : `开启上新工作台 ${studioPort}`}
+                title={studioOnline === true ? `关闭 ${studioPort} 服务释放 CPU 与内存` : `后台启动 ${studioPort} 上新工作台`}
               >
                 {studioBusy ? (studioOnline === true ? '关闭中…' : '开启中…') : studioOnline === true ? '关闭' : '开启'}
               </button>

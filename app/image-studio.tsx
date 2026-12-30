@@ -18,6 +18,9 @@ type StudioStatus = {
   online: boolean;
   base_url: string;
   port?: number;
+  state?: string;
+  sleeping?: boolean;
+  has_goose_wash?: boolean;
   studio_dir?: string;
   can_start?: boolean;
   can_stop?: boolean;
@@ -32,14 +35,14 @@ type StudioStatus = {
 const CANVAS_TABS = [
   { id: 'automation', label: '自动化运行', path: '/?view=automation' },
   { id: 'current', label: '任务看板', path: '/?view=current' },
-  { id: 'goose_wash', label: '门廊鹅洗图', path: '/goose-wash' },
+  { id: 'listing_hub', label: '上架中心', path: '/?view=listing' },
   { id: 'ideas', label: '创意库', path: '/ideas' },
   { id: 'fission', label: '裂变库', path: '/fission' },
   { id: 'accounts', label: '账号池', path: '/?view=accounts' },
   { id: 'analytics', label: '生图分析', path: '/?view=analytics' },
 ] as const;
 
-const DEFAULT_BASE = 'http://127.0.0.1:18030';
+const DEFAULT_BASE = 'http://127.0.0.1:8030';
 
 export default function ImageStudio({
   sidebarCollapsed = false,
@@ -68,6 +71,9 @@ export default function ImageStudio({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const wasOnlineRef = useRef(initialStudioOnline === true);
+  const port = status.port || 8030;
+  const isSleeping = Boolean(status.sleeping || status.state === 'sleeping');
+  const visibleTabs = useMemo(() => status.has_goose_wash ? [...CANVAS_TABS, {id: 'goose_wash', label: '门廊鹅洗图', path: '/goose-wash'}] : CANVAS_TABS, [status.has_goose_wash]);
 
   useEffect(() => {
     if (!status.online) return;
@@ -75,9 +81,9 @@ export default function ImageStudio({
     return () => window.clearTimeout(safety);
   }, [activeView, frameNonce, status.online]);
 
-  const checkStatus = useCallback(async () => {
+  const checkStatus = useCallback(async (wake = false) => {
     try {
-      const response = await fetch('/api/image-studio/status', {
+      const response = await fetch(`/api/image-studio/status?wake=${wake ? '1' : '0'}`, {
         cache: 'no-store',
         signal: AbortSignal.timeout(6000),
       });
@@ -107,28 +113,27 @@ export default function ImageStudio({
         setFrameLoaded(false);
         setFrameNonce((n) => n + 1);
       }
-      void checkStatus();
+      void checkStatus(false);
     }
   }, [initialStudioOnline, checkStatus]);
 
   useEffect(() => {
-    void checkStatus();
+    void checkStatus(true);
   }, [checkStatus]);
 
   useEffect(() => {
-    if (!status.online) return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) void checkStatus();
-    }, 30000);
+      if (!document.hidden) void checkStatus(false);
+    }, 45000);
     const onVisible = () => {
-      if (!document.hidden) void checkStatus();
+      if (!document.hidden) void checkStatus(false);
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [checkStatus, status.online]);
+  }, [checkStatus]);
 
   useEffect(() => {
     if (!immersive) return;
@@ -151,16 +156,16 @@ export default function ImageStudio({
         signal: AbortSignal.timeout(20000),
       });
       const data = (await response.json()) as StudioStatus & { message?: string; error?: string };
-      if (!response.ok) throw Error(data.error || '启动 18030 服务失败');
+      if (!response.ok) throw Error(data.error || `启动 ${data.port || port} 服务失败`);
       setStatus(data);
       onStudioOnlineChange?.(Boolean(data.online));
-      setNotice(data.message || '已连接 18030 画布服务');
+      setNotice(data.message || `已连接 ${data.port || port} 画布服务`);
       if (data.online) {
         setFrameLoaded(false);
         setFrameNonce((n) => n + 1);
       }
     } catch (e: any) {
-      setError(e?.message || '无法启动 18030 上新工作台');
+      setError(e?.message || `无法启动 ${port} 上新工作台`);
     } finally {
       setStarting(false);
     }
@@ -178,14 +183,14 @@ export default function ImageStudio({
         signal: AbortSignal.timeout(20000),
       });
       const data = await response.json() as StudioStatus & {message?: string; error?: string};
-      if (!response.ok) throw Error(data.error || '关闭 18030 服务失败');
+      if (!response.ok) throw Error(data.error || `关闭 ${data.port || port} 服务失败`);
       wasOnlineRef.current = Boolean(data.online);
       setStatus(data);
       onStudioOnlineChange?.(Boolean(data.online));
       setFrameLoaded(false);
       setFrameNonce((n) => n + 1);
-      setNotice(data.message || '已关闭上新工作台（18030）');
-    } catch (e: any) { setError(e?.message || '关闭 18030 服务失败'); }
+      setNotice(data.message || `已关闭上新工作台（${data.port || port}）`);
+    } catch (e: any) { setError(e?.message || `关闭 ${port} 服务失败`); }
     finally { setStarting(false); }
   };
 
@@ -193,9 +198,9 @@ export default function ImageStudio({
     const base = status.base_url || DEFAULT_BASE;
     const fromServer = status.views?.[activeView];
     if (fromServer) return fromServer;
-    const matched = CANVAS_TABS.find((item) => item.id === activeView) || CANVAS_TABS[0];
+    const matched = visibleTabs.find((item) => item.id === activeView) || visibleTabs[0];
     return base + matched.path;
-  }, [activeView, status.base_url, status.views]);
+  }, [activeView, status.base_url, status.views, visibleTabs]);
 
   const batchStatusLabel = useMemo(() => {
     if (!status.online) return '等待画布连接';
@@ -213,11 +218,11 @@ export default function ImageStudio({
         <div className="studio-toolbar-left">
           <span className={'studio-live-pill ' + (status.online ? 'online' : 'offline')}>
             <i />
-            {status.online ? '18030 已开启' : loading ? '检测中…' : '18030 已关闭'}
+            {status.online ? (isSleeping ? `${port} 休眠待命` : `${port} 已开启`) : loading ? '检测中…' : `${port} 已关闭`}
           </span>
 
           <div className="studio-subtabs" role="tablist" aria-label="上新工作台视图">
-            {CANVAS_TABS.map((item) => (
+            {visibleTabs.map((item) => (
               <button
                 key={item.id}
                 role="tab"
@@ -251,7 +256,7 @@ export default function ImageStudio({
             disabled={starting || (!status.online && !status.can_start)}
           >
             {status.online ? <Power size={14} /> : <Play size={14} />}
-            {starting ? (status.online ? '正在关闭…' : '正在开启…') : status.online ? '关闭 18030' : '开启 18030'}
+            {starting ? (status.online ? '正在关闭…' : '正在开启…') : status.online ? `关闭 ${port}` : `开启 ${port}`}
           </Button>
 
           {onOpenStampTool && (
@@ -291,7 +296,7 @@ export default function ImageStudio({
             variant="outline"
             size="sm"
             onClick={() => {
-              void checkStatus();
+              void checkStatus(true);
               setFrameLoaded(false);
               setFrameNonce((n) => n + 1);
             }}
@@ -324,7 +329,7 @@ export default function ImageStudio({
           <iframe
             key={`${activeView}:${frameNonce}`}
             src={targetUrl}
-            title="明月工作台 · 上新工作台画布 (18030)"
+            title={`明月工作台 · 上新工作台画布 (${port})`}
             className="studio-iframe"
             onLoad={() => setFrameLoaded(true)}
             allow="clipboard-read; clipboard-write; fullscreen"
@@ -332,17 +337,17 @@ export default function ImageStudio({
         </div>
       ) : (
         <section className="panel studio-offline-card">
-          <div className="studio-offline-badge">明月工作台 · 上新画布 18030</div>
+          <div className="studio-offline-badge">明月工作台 · 上新画布 {port}</div>
           <h2>上新工作台已关闭（默认关闭）</h2>
           <p>
-            为节省电脑 CPU 与内存，上新工作台（18030）默认处于关闭状态，且关闭时不会后台轮询。需要自动生图或上架时点击下方按钮一键开启，用完可随时在顶部或左下角一键关闭。
+            为节省电脑 CPU 与内存，上新工作台（{port}）默认处于关闭状态，且关闭时不会后台轮询。需要自动生图或上架时点击下方按钮一键开启，用完可随时在顶部或左下角一键关闭。
           </p>
           <div className="buttons" style={{ justifyContent: 'center' }}>
             <Button onClick={startStudio} disabled={starting || !status.can_start}>
               <Play size={16} />
-              {starting ? '正在静默启动 18030…' : '后台静默启动 18030 服务'}
+              {starting ? `正在静默启动 ${port}…` : `后台静默启动 ${port} 服务`}
             </Button>
-            <Button variant="outline" onClick={() => void checkStatus()} disabled={starting}>
+            <Button variant="outline" onClick={() => void checkStatus(true)} disabled={starting}>
               <RefreshCw size={15} />
               重新检测连接
             </Button>

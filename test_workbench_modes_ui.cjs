@@ -27,7 +27,7 @@ const state = { products: [], scopes: [], entries: [], rules: {}, coverage: {}, 
 const collector = { shops: [{ mall_id: '111', name: '验收店铺' }], records: {}, receipts: [], counts: {} };
 collector.shops.push({mall_id:'222',name:'另一家店'});
 const productState = { mallId: '111', products: [], trash: [], pending: [], categoryConfig: { rules: [], revision: 1 }, counts: { onSale: 0, notOnSale: 0, unknown: 0, skus: 0, enrolled: 0 }, sources: { products: { captured: now, stale: false }, activities: { captured: now, stale: false }, accelerators: { captured: now } }, categoryCoverage: { matched: 0, missing: 0, conflicts: 0 } };
-const studioOffline = { online: false, base_url: testUrl.origin, port: 18030, can_start: true, can_stop: false, studio_dir: '/mock/automated-image-pure' };
+const studioOffline = { online: false, base_url: testUrl.origin, port: 8030, can_start: true, can_stop: false, studio_dir: '/mock/automated-image-pure' };
 let studioCurrent = { ...studioOffline };
 const reviewSku = {sku_id:'90123456789012345',spec:'60.21×39.86cm',site:'美国站',adjustCount:7,originalCents:7500,
   platformCents:6933,bareCents:5200,activityLineCents:6934,enteredPriceCents:null,selectedAction:'accept',tier:'bare',reason:'',warning:''};
@@ -65,12 +65,12 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     if (req.method() === 'POST' && p === '/api/image-studio/start') {
       assert.equal(req.headers()['x-workbench'], 'local');
       studioCurrent = { ...studioOffline, online: true, can_stop: true, views: { automation: testUrl.origin + '/?mock_studio=1' } };
-      return route.fulfill({ json: { ...studioCurrent, ok: true, message: '已在后台静默启动 18030 自动生图与上架服务' } });
+      return route.fulfill({ json: { ...studioCurrent, ok: true, message: '已在后台静默启动 8030 自动生图与上架服务' } });
     }
     if (req.method() === 'POST' && p === '/api/image-studio/stop') {
       assert.equal(req.headers()['x-workbench'], 'local');
       studioCurrent = { ...studioOffline, online: false, can_stop: false };
-      return route.fulfill({ json: { ...studioCurrent, ok: true, stopped: true, message: '已关闭上新工作台（18030），释放 CPU 与内存' } });
+      return route.fulfill({ json: { ...studioCurrent, ok: true, stopped: true, message: '已关闭上新工作台（8030），释放 CPU 与内存' } });
     }
     if (req.method() !== 'GET') { result.writes.push({ path: p, method: req.method() }); return route.abort('blockedbyclient'); }
     let data = {};
@@ -180,16 +180,16 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await checkWinterView('observatory');
     await openStudio();
     await checkWinterView('atelier');
-    assert(await page.getByRole('button', { name: '后台静默启动 18030 服务', exact: true }).isVisible());
-    assert(await page.getByRole('button', { name: '开启上新工作台 18030', exact: true }).isVisible());
-    assert(await page.getByRole('button', { name: '开启 18030', exact: true }).isVisible());
-    await page.getByRole('button', { name: '开启上新工作台 18030', exact: true }).click();
-    await page.getByRole('button', { name: '关闭 18030', exact: true }).waitFor();
-    assert(await page.getByRole('button', { name: '关闭上新工作台 18030', exact: true }).isVisible());
-    await page.getByRole('button', { name: '关闭 18030', exact: true }).click();
-    await page.getByRole('button', { name: '后台静默启动 18030 服务', exact: true }).waitFor();
-    assert(await page.getByRole('button', { name: '开启上新工作台 18030', exact: true }).isVisible());
-    result.checks.push('点击上新直达上新工作台画布，默认关闭且支持侧栏与顶部一键开启/关闭 18030');
+    assert(await page.getByRole('button', { name: '后台静默启动 8030 服务', exact: true }).isVisible());
+    assert(await page.getByRole('button', { name: '开启上新工作台 8030', exact: true }).isVisible());
+    assert(await page.getByRole('button', { name: '开启 8030', exact: true }).isVisible());
+    await page.getByRole('button', { name: '开启上新工作台 8030', exact: true }).click();
+    await page.getByRole('button', { name: '关闭 8030', exact: true }).waitFor();
+    assert(await page.getByRole('button', { name: '关闭上新工作台 8030', exact: true }).isVisible());
+    await page.getByRole('button', { name: '关闭 8030', exact: true }).click();
+    await page.getByRole('button', { name: '后台静默启动 8030 服务', exact: true }).waitFor();
+    assert(await page.getByRole('button', { name: '开启上新工作台 8030', exact: true }).isVisible());
+    result.checks.push('点击上新直达上新工作台画布，默认关闭且支持侧栏与顶部一键开启/关闭动态端口');
     await page.getByRole('navigation', {name:'板块工具',exact:true}).getByRole('button',{name:'上新核价分类',exact:true}).click();
     await page.getByRole('heading',{name:'上新核价分类',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'展开核价记录',exact:true}).getAttribute('aria-expanded'),'false');
@@ -375,7 +375,7 @@ const priceReviewState = {ok:true,mall_id:'111',counts:{activity_eligible:0,bare
     await page.setViewportSize({ width: 375, height: 850 });
     await mode(true);
     await page.screenshot({ path: path.join(evidence, 'studio-simple-narrow.png'), fullPage: true });
-    result.checks.push('桌面与窄屏模式入口及18030生图页可用，已保留截图');
+    result.checks.push('桌面与窄屏模式入口及动态端口生图页可用，已保留截图');
     assert.equal(result.writes.length, 0);
     assert.deepEqual(result.errors, []);
     assert.deepEqual(result.external, []);
