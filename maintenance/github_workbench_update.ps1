@@ -59,14 +59,19 @@ function Find-WBInstalled([string]$ExplicitTarget) {
         $Installed = Get-WBInstalled $SourceRoot
         if ($Installed) { return $Installed }
     }
-    $LinkPath = Join-Path ([Environment]::GetFolderPath('Desktop')) '织品工作台.lnk'
-    if (Test-Path -LiteralPath $LinkPath -PathType Leaf) {
-        $Shell = New-Object -ComObject WScript.Shell
-        try {
-            $Shortcut = $Shell.CreateShortcut($LinkPath)
-            try { return Get-WBInstalled ([string]$Shortcut.WorkingDirectory) }
-            finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($Shortcut) | Out-Null }
-        } finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($Shell) | Out-Null }
+    foreach ($LinkName in @('明月工作台.lnk', '织品工作台.lnk')) {
+        $LinkPath = Join-Path ([Environment]::GetFolderPath('Desktop')) $LinkName
+        if (Test-Path -LiteralPath $LinkPath -PathType Leaf) {
+            $Shell = New-Object -ComObject WScript.Shell
+            try {
+                $Shortcut = $Shell.CreateShortcut($LinkPath)
+                try {
+                    $Found = Get-WBInstalled ([string]$Shortcut.WorkingDirectory)
+                    if ($Found) { return $Found }
+                }
+                finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($Shortcut) | Out-Null }
+            } finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($Shell) | Out-Null }
+        }
     }
     return $null
 }
@@ -119,11 +124,17 @@ function Select-WBPlan($Release, $Installed, [string]$RequestedMode = 'Auto') {
             return [pscustomobject]@{ Kind = 'up_to_date'; Version = $Version; Target = $TargetPath; CurrentVersion = $Current }
         }
     }
-    $Name = 'TextileWorkbench-Setup-' + $Version + '.zip'
+    $MingyueSetup = 'MingyueWorkbench-Setup-' + $Version + '.zip'
+    $LegacySetup = 'TextileWorkbench-Setup-' + $Version + '.zip'
+    $Name = if (@($Release.assets | Where-Object { $_.name -ceq $MingyueSetup }).Count -gt 0) { $MingyueSetup } else { $LegacySetup }
     $Kind = if ($Installed) { 'full_update' } else { 'setup' }
     if ($Installed -and $RequestedMode -ne 'Install') {
-        $DeltaName = 'TextileWorkbench-Update-from-' + $Current + '-to-' + $Version + '.zip'
-        if (@($Release.assets | Where-Object { $_.name -ceq $DeltaName }).Count -gt 0) { $Name = $DeltaName; $Kind = 'delta' }
+        foreach ($DeltaName in @(
+            ('MingyueWorkbench-Update-from-' + $Current + '-to-' + $Version + '.zip'),
+            ('TextileWorkbench-Update-from-' + $Current + '-to-' + $Version + '.zip')
+        )) {
+            if (@($Release.assets | Where-Object { $_.name -ceq $DeltaName }).Count -gt 0) { $Name = $DeltaName; $Kind = 'delta'; break }
+        }
     }
     return [pscustomobject]@{
         Kind = $Kind; Version = $Version; CurrentVersion = $Current; Target = $TargetPath;
@@ -183,8 +194,11 @@ function Expand-WBVerifiedPackage([string]$Archive, [string]$Destination, [strin
             $Entries += $Name
         }
         if ($Kind -in @('setup', 'full_update')) {
-            $Expected = @('INSTALL.cmd', '安装织品工作台.cmd', 'setup.ps1', '请先阅读.txt', 'workbench.zip')
-            if ($Entries.Count -ne $Expected.Count -or @($Entries | Where-Object { $_ -cnotin $Expected }).Count -gt 0) {
+            $ExpectedMingyue = @('INSTALL.cmd', '安装明月工作台.cmd', 'setup.ps1', '请先阅读.txt', 'workbench.zip')
+            $ExpectedLegacy = @('INSTALL.cmd', '安装织品工作台.cmd', 'setup.ps1', '请先阅读.txt', 'workbench.zip')
+            $MatchMingyue = $Entries.Count -eq $ExpectedMingyue.Count -and @($Entries | Where-Object { $_ -cnotin $ExpectedMingyue }).Count -eq 0
+            $MatchLegacy = $Entries.Count -eq $ExpectedLegacy.Count -and @($Entries | Where-Object { $_ -cnotin $ExpectedLegacy }).Count -eq 0
+            if (-not ($MatchMingyue -or $MatchLegacy)) {
                 throw '完整安装包结构与正式安装入口不一致。'
             }
             $EntryPoint = Join-Path $Destination 'setup.ps1'

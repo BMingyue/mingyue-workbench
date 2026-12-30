@@ -56,8 +56,12 @@ def validate_plan(plan):
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if digest != item.get('sha256'):
             raise ValueError('Artifact checksum mismatch: ' + name)
-    required = {'SHA256SUMS.txt', 'TextileWorkbench-Setup-' + plan['version'] + '.zip'}
-    if not required.issubset({a['name'] for a in assets}):
+    asset_names = {a['name'] for a in assets}
+    setup_candidates = {
+        'MingyueWorkbench-Setup-' + plan['version'] + '.zip',
+        'TextileWorkbench-Setup-' + plan['version'] + '.zip',
+    }
+    if 'SHA256SUMS.txt' not in asset_names or not (asset_names & setup_candidates):
         raise ValueError('Setup and SHA256SUMS.txt artifacts are required')
     sums_path = Path(next(a['path'] for a in assets if a['name'] == 'SHA256SUMS.txt'))
     checks = {}

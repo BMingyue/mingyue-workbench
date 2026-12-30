@@ -26,6 +26,21 @@ class ReleasePublishTests(unittest.TestCase):
     def test_local_plan_checks_exact_hashes_and_complete_public_sums(self):
         pub.validate_plan(self.plan)
 
+    def test_local_plan_accepts_mingyue_setup_artifact_name(self):
+        root = Path(self.temp.name)
+        setup = root / 'MingyueWorkbench-Setup-2026.12.30.1.zip'
+        setup.write_bytes(b'mingyue release artifact')
+        sha = hashlib.sha256(setup.read_bytes()).hexdigest()
+        sums = root / 'SHA256SUMS.txt'
+        sums.write_text(sha + '  ' + setup.name + '\n', encoding='utf-8')
+        plan = {
+            'repository': pub.REPO, 'version': '2026.12.30.1', 'tag': 'v2026.12.30.1',
+            'commit': 'b' * 40, 'title': 'Mingyue release', 'notes': 'Release notes',
+            'assets': [{'name': p.name, 'path': str(p), 'size': p.stat().st_size,
+                        'sha256': hashlib.sha256(p.read_bytes()).hexdigest()} for p in (setup, sums)],
+        }
+        pub.validate_plan(plan)
+
     def test_modified_artifact_is_rejected(self):
         Path(self.plan['assets'][0]['path']).write_bytes(b'changed')
         with self.assertRaises(ValueError):
